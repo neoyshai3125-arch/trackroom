@@ -1,4 +1,4 @@
-// TRACKROOM v6.11.0: Spotify account playback + existing Android MediaSession. No audio is copied.
+// TRACKROOM v6.11.2: Spotify account playback + existing Android MediaSession. No audio is copied.
 (() => {
   'use strict';
   const enabled = /(?:^|\s)TRACKROOMAndroid\/[0-9]+(?:\.[0-9]+)*(?=\s|$)/i.test(navigator.userAgent);
@@ -8,6 +8,24 @@
   ];
   const STORAGE = 'trackroom.stream.provider';
   let snapshot = null;
+  let settingsNote = '';
+  let settingsTimer = null;
+  let settingsPending = null;
+  const bridgeAvailable = () => typeof window.TrackroomNativeBridge?.postMessage === 'function';
+  function setNote(message) {
+    settingsNote = message;
+    const el = document.getElementById?.('streamingSettingsDiagnostic');
+    if (el) el.textContent = message;
+  }
+  function clearPending() {
+    if (settingsTimer !== null) clearTimeout(settingsTimer);
+    settingsTimer = null;
+    settingsPending = null;
+  }
+  function dispatchNative(url) {
+    if (bridgeAvailable()) window.TrackroomNativeBridge.postMessage(url);
+    else window.location.assign(url);
+  }
   if (enabled) document.documentElement.classList.add('trackroom-android');
 
   function preferred() {
@@ -71,7 +89,7 @@
   function send(action, values = {}) {
     if (!enabled) return false;
     const params = new URLSearchParams({action, ...values});
-    window.location.assign(`trackroom-native://media?${params.toString()}`);
+    dispatchNative(`trackroom-native://media?${params.toString()}`);
     return true;
   }
   function play(track, provider) {
@@ -81,7 +99,7 @@
       title:String(track.title).slice(0,160), artist:String(track.artist).slice(0,160),
       musicUrl:String(track.musicUrl || '').slice(0,900)});
     window.TrackroomPauseLocalPreview?.();
-    window.location.assign(`trackroom-native://play?${params.toString()}`);
+    dispatchNative(`trackroom-native://play?${params.toString()}`);
     return true;
   }
 
@@ -169,6 +187,7 @@
     if (!status) return;
     const connect = document.getElementById('streamingSettingsConnect');
     const refresh = document.getElementById('streamingSettingsRefresh');
+    if (!connect || !refresh) return;
     connect.disabled = !enabled;
     refresh.disabled = !enabled;
     if (!enabled) {
@@ -180,6 +199,7 @@
       ? (spotify.connected ? 'Spotify 연결됨 · ' + (spotify.title || '재생 상태 확인됨') : 'Spotify 계정 인증됨 · 재생 기기 확인 필요')
       : 'Spotify 연결 전 또는 상태 확인 중');
     connect.textContent = spotify?.permission ? 'Spotify 계정 연결 다시 확인' : 'Spotify 계정 연결하기';
+    setNote(settingsNote || (bridgeAvailable() ? 'Android 메시지 연결 사용 가능.' : '기존 Android 연결 방식 사용 중.'));
   }
 
   function chooseSpotify(action) {
@@ -191,16 +211,28 @@
       const playButton = select.closest('[data-trackroom-stream]')?.querySelector('.trackroom-stream-play');
       if (playButton) playButton.textContent = buttonText('spotify');
     });
-    updatePanels();
-    send(action, {provider:'spotify'});
+    clearPending();
+    settingsPending = action;
+    setNote(action === 'connect' ? '연결 버튼 입력 확인 · Android 앱에 인증 요청 중…' : 'Android 앱에 상태 확인 요청 중…');
+    settingsTimer = setTimeout(() => {
+      const request = settingsPending;
+      clearPending();
+      setNote(request === 'connect'
+        ? '아직 Android 응답이 없어. Client ID 입력창이 열렸다면 입력을 계속해 줘. 창이 없다면 최신 Android 앱을 설치해 줘.'
+        : 'Android 상태 응답이 없어. 최신 Android 앱 설치 및 실행 여부를 확인해 줘.');
+    }, 8000);
+    try { send(action, {provider:'spotify'}); }
+    catch (error) { clearPending(); setNote('Android 연결 요청 실패: ' + (error?.message || '알 수 없는 오류')); }
+    // Dispatch first so a rendering error cannot prevent the request.
+    try { updatePanels(); } catch (error) { console.warn('TRACKROOM panel update', error); }
   }
 
   function initSettings() {
     const connect = document.getElementById?.('streamingSettingsConnect');
     const refresh = document.getElementById?.('streamingSettingsRefresh');
     if (connect && refresh) {
-      connect.addEventListener('click', () => chooseSpotify('connect'));
-      refresh.addEventListener('click', () => chooseSpotify('sync'));
+      connect.addEventListener('click', event => { event.preventDefault(); chooseSpotify('connect'); });
+      refresh.addEventListener('click', event => { event.preventDefault(); chooseSpotify('sync'); });
       updateSettings();
     }
   }
@@ -277,11 +309,23 @@
     const state = event.detail;
     if (!state || typeof state !== 'object' || typeof state.provider !== 'string') return;
     snapshot = state;
+    if (settingsPending === 'sync' && state.provider === 'spotify') { clearPending(); setNote('Android 앱 상태 응답 확인 · ' + (state.message || (state.permission ? 'Spotify 인증됨' : 'Spotify 계정 연결 전'))); }
     updatePanels();
+  });
+  window.addEventListener('trackroom:native-ack', event => {
+    const action = event.detail?.action;
+    if (settingsPending && action === settingsPending) {
+      clearPending();
+      setNote(action === 'connect' ? 'Android 앱이 인증 요청을 받았어. Client ID 또는 Spotify 로그인 화면을 확인해 줘.' : 'Android 앱이 상태 확인 요청을 받았어.');
+    }
   });
   window.addEventListener('trackroom:native-result', event => {
     const data = event.detail || {};
-    if (typeof data.message === 'string') window.TrackroomNativeStatus?.(data.message, !data.ok);
+    if (typeof data.message === 'string') {
+      clearPending();
+      setNote(data.message);
+      window.TrackroomNativeStatus?.(data.message, !data.ok);
+    }
   });
   document.addEventListener('DOMContentLoaded', () => { initSettings(); if (enabled) send('sync', {provider:preferred()}); });
   if (enabled) setInterval(() => {
