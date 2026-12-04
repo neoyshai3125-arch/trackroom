@@ -324,7 +324,7 @@ function renderBubbleDetail(song) {
     <h3>${escaped(song.title)}</h3><p class="bubble-detail-artist">${escaped(song.artist)}</p>
     ${song.note ? `<p class="bubble-detail-note">“${escaped(song.note)}”</p>` : ''}
     ${range}
-    ${window.TrackroomStreaming?.enabled ? window.TrackroomStreaming.controls(song) : ''}
+    ${window.TrackroomStreaming?.enabled ? window.TrackroomStreaming.controls(song) : '<p class="trackroom-stream-hint">Spotify 연동을 확인하려면 방 메뉴 → Spotify / 스트리밍 연결을 열어 줘.</p>'}
     <div class="bubble-detail-actions">
       <button type="button" class="like bubble-like${song.liked ? ' liked':''}" data-action="like" data-id="${song.id}" aria-label="좋아요 ${song.likeCount}개">${song.liked ? '♥' : '♡'} ${song.likeCount}</button>
       ${song.musicUrl ? `<a class="bubble-link" href="${escaped(song.musicUrl)}" target="_blank" rel="noopener noreferrer">${escaped(provider)}에서 보기 ↗</a>` : ''}
@@ -1324,6 +1324,11 @@ async function init() {
   $('roomMenuBackdrop').addEventListener('click', () => closeRoomMenu());
   $('shareBtn').addEventListener('click', () => { closeRoomMenu(false); copyShare(); });
   $('roomMenuRestoreCovers').addEventListener('click', () => { closeRoomMenu(false); $('bubbleRestoreCovers').click(); });
+  $('roomMenuStreaming').addEventListener('click', () => {
+    closeRoomMenu(false);
+    showProfile();
+    if (!$('profileOverlay').classList.contains('hidden')) $('streamingSettings').scrollIntoView({block:'nearest'});
+  });
   $('roomMenuProfile').addEventListener('click', () => { closeRoomMenu(false); showProfile(); });
   $('installAppHome').addEventListener('click', requestPwaInstall);
   $('roomMenuInstallApp').addEventListener('click', () => { closeRoomMenu(false); requestPwaInstall(); });

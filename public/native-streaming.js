@@ -1,7 +1,7 @@
 // TRACKROOM v6.11.0: Spotify account playback + existing Android MediaSession. No audio is copied.
 (() => {
   'use strict';
-  const enabled = /TRACKROOMAndroid\/0\.1/.test(navigator.userAgent);
+  const enabled = /(?:^|\s)TRACKROOMAndroid\/[0-9]+(?:\.[0-9]+)*(?=\s|$)/i.test(navigator.userAgent);
   const SERVICES = [
     ['melon','멜론'], ['genie','지니뮤직'], ['flo','FLO'],
     ['bugs','벅스'], ['youtube','YouTube Music'], ['spotify','Spotify']
@@ -94,6 +94,7 @@
   }
 
   function updatePanels() {
+    updateSettings();
     if (!enabled) return;
     const selected = preferred();
     const snapshot = liveState();
@@ -112,7 +113,7 @@
       const connected = canRead && snapshot.connected === true;
       status.textContent = !snapshot || !matches ? '확인 중' : !canRead ? (spotifyMode ? '계정 연결 전' : '권한 필요') : connected ? '연결됨' : '재생 대기';
       status.dataset.status = connected ? 'connected' : !canRead ? 'permission' : 'waiting';
-      permission.hidden = canRead || (!matches && !!snapshot);
+      permission.hidden = canRead;
       permission.textContent = spotifyMode ? 'Spotify 계정 연결하기' : '안드로이드 알림 접근 권한 연결';
       refresh.hidden = !canRead && matches;
       const spotifyTools = panel.querySelector('[data-spotify-tools]');
@@ -161,6 +162,47 @@
           : '이 앱은 곡 지정 검색 재생을 지원한다고 표시하지 않았어.';
       }
     });
+  }
+
+  function updateSettings() {
+    const status = document.getElementById?.('streamingSettingsStatus');
+    if (!status) return;
+    const connect = document.getElementById('streamingSettingsConnect');
+    const refresh = document.getElementById('streamingSettingsRefresh');
+    connect.disabled = !enabled;
+    refresh.disabled = !enabled;
+    if (!enabled) {
+      status.textContent = '웹 브라우저/PWA로 인식됨 · Android Studio로 설치한 TRACKROOM 앱을 실행해 줘.';
+      return;
+    }
+    const spotify = snapshot?.provider === 'spotify' ? snapshot : null;
+    status.textContent = 'Android 네이티브 앱 인식 완료 · ' + (spotify?.permission
+      ? (spotify.connected ? 'Spotify 연결됨 · ' + (spotify.title || '재생 상태 확인됨') : 'Spotify 계정 인증됨 · 재생 기기 확인 필요')
+      : 'Spotify 연결 전 또는 상태 확인 중');
+    connect.textContent = spotify?.permission ? 'Spotify 계정 연결 다시 확인' : 'Spotify 계정 연결하기';
+  }
+
+  function chooseSpotify(action) {
+    if (!enabled) return;
+    try { localStorage.setItem(STORAGE, 'spotify'); } catch {}
+    if (snapshot?.provider !== 'spotify') snapshot = null;
+    document.querySelectorAll('.trackroom-stream-select').forEach(select => {
+      select.value = 'spotify';
+      const playButton = select.closest('[data-trackroom-stream]')?.querySelector('.trackroom-stream-play');
+      if (playButton) playButton.textContent = buttonText('spotify');
+    });
+    updatePanels();
+    send(action, {provider:'spotify'});
+  }
+
+  function initSettings() {
+    const connect = document.getElementById?.('streamingSettingsConnect');
+    const refresh = document.getElementById?.('streamingSettingsRefresh');
+    if (connect && refresh) {
+      connect.addEventListener('click', () => chooseSpotify('connect'));
+      refresh.addEventListener('click', () => chooseSpotify('sync'));
+      updateSettings();
+    }
   }
 
   function bind(root) {
@@ -241,7 +283,7 @@
     const data = event.detail || {};
     if (typeof data.message === 'string') window.TrackroomNativeStatus?.(data.message, !data.ok);
   });
-  document.addEventListener('DOMContentLoaded', () => { if (enabled) send('sync', {provider:preferred()}); });
+  document.addEventListener('DOMContentLoaded', () => { initSettings(); if (enabled) send('sync', {provider:preferred()}); });
   if (enabled) setInterval(() => {
     if (!document.hidden && snapshot?.provider === 'spotify' && snapshot.state === 'playing') {
       updatePanels();

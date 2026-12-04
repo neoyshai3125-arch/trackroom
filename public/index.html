@@ -11,11 +11,11 @@
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="TRACKROOM" />
-  <link rel="stylesheet" href="/style.css?v=6.11.0" />
-  <link rel="stylesheet" href="/home.css?v=6.11.0" />
-  <link rel="stylesheet" href="/room-bubbles.css?v=6.11.0" />
-  <link rel="stylesheet" href="/catalog-filters.css?v=6.11.0" />
-  <link rel="stylesheet" href="/native-streaming.css?v=6.11.0" />
+  <link rel="stylesheet" href="/style.css?v=6.11.1" />
+  <link rel="stylesheet" href="/home.css?v=6.11.1" />
+  <link rel="stylesheet" href="/room-bubbles.css?v=6.11.1" />
+  <link rel="stylesheet" href="/catalog-filters.css?v=6.11.1" />
+  <link rel="stylesheet" href="/native-streaming.css?v=6.11.1" />
   <title>TRACKROOM — 좋아하는 음악을 함께 발견하는 공간</title>
   <!-- v6.9.8: Embedded drawer CSS prevents missing-file/cache mismatches on mobile/PWA. -->
   <style id="room-search-v698-critical">
@@ -732,12 +732,13 @@
         </div>
         <div class="room-menu-actions">
           <button type="button" id="shareBtn" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">⧉</span><span><strong>초대 링크 복사</strong><small>친구를 이 방으로 초대하기</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
+          <button type="button" id="roomMenuStreaming" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">♫</span><span><strong>Spotify / 스트리밍 연결</strong><small>계정 연결 · Android 앱 인식 확인</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
           <button type="button" id="roomMenuProfile" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">♙</span><span><strong>프로필 설정</strong><small>닉네임·음원 플랫폼 변경</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
           <button type="button" id="roomMenuRestoreCovers" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">▧</span><span><strong>앨범 커버 다시 찾기</strong><small>커버 없는 음악 재검색</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
           <button type="button" id="roomMenuInstallApp" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">↓</span><span><strong>TRACKROOM 앱 설치</strong><small>휴대폰 홈 화면에서 바로 실행</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
           <button type="button" id="roomMenuHome" class="room-menu-action"><span class="room-menu-icon" aria-hidden="true">⌂</span><span><strong>메인 화면으로</strong><small>방 만들기 또는 다른 방 참여</small></span><span class="menu-arrow" aria-hidden="true">↗</span></button>
         </div>
-        <p class="room-menu-note">기존 추천곡과 방은 그대로 유지돼. <span class="client-build-label" aria-label="화면 버전">v6.11.0</span></p>
+        <p class="room-menu-note">기존 추천곡과 방은 그대로 유지돼. <span class="client-build-label" aria-label="화면 버전">v6.11.1</span></p>
       </nav>
       <div class="room-layout">
         <section class="song-section" aria-label="추천 음악 탐색 공간">
@@ -905,6 +906,13 @@
         </select>
         <button class="btn btn-primary btn-wide" type="submit">프로필 저장하기 <span>✓</span></button>
       </form>
+      <section id="streamingSettings" class="trackroom-stream-box" aria-labelledby="streamingSettingsHeading" style="margin:12px 0;padding:14px;border:1px solid #d7c5e6;border-radius:14px;background:#f6f0fa;color:#352143;text-align:left">
+        <h3 id="streamingSettingsHeading" style="font-size:16px;margin:0 0 8px">Spotify / 스트리밍 연결</h3>
+        <p id="streamingSettingsStatus" role="status" style="font-size:12px;line-height:1.5;margin:0 0 10px">연동 스크립트를 아직 읽지 못했어. 이 문구가 계속 보이면 새로고침하거나 웹 배포 파일을 확인해 줘.</p>
+        <button id="streamingSettingsConnect" type="button" class="btn btn-primary btn-wide" disabled>Spotify 계정 연결하기</button>
+        <button id="streamingSettingsRefresh" type="button" class="btn btn-outline btn-wide" disabled>Spotify 연결 상태 확인</button>
+        <p style="font-size:11px;line-height:1.5;margin:8px 0 0">Android Studio에서 설치한 TRACKROOM 앱에서 연결할 수 있어. 홈 화면에 추가한 웹 앱(PWA)과 Chrome은 지원하지 않아.</p>
+      </section>
       <button type="button" id="installAppHome" class="btn btn-outline btn-wide">홈 화면에 TRACKROOM 설치</button>
       <button id="logoutButton" class="btn btn-outline btn-wide" type="button">로그아웃 <span>→</span></button>
       <p class="auth-fineprint">웹에서는 선호도 저장용이야. Android 앱에서는 허용한 음악 앱의 재생 상태를 동기화할 수 있어. 멜론 등의 곡 지정 자동 재생은 지원 여부에 따라 달라져.</p>
@@ -921,10 +929,10 @@
     </section>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
-  <script src="/catalog-filters.js?v=6.11.0" defer></script>
-  <script src="/home.js?v=6.11.0" defer></script>
-  <script src="/room-bubbles.js?v=6.11.0" defer></script>
-  <script src="/app.js?v=6.11.0" defer></script>
-  <script src="/native-streaming.js?v=6.11.0" defer></script>
+  <script src="/catalog-filters.js?v=6.11.1" defer></script>
+  <script src="/home.js?v=6.11.1" defer></script>
+  <script src="/room-bubbles.js?v=6.11.1" defer></script>
+  <script src="/native-streaming.js?v=6.11.1" defer></script>
+  <script src="/app.js?v=6.11.1" defer></script>
 </body>
 </html>

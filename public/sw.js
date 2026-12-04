@@ -1,9 +1,9 @@
-/* TRACKROOM v6.11.0 — public app shell. Never cache account, room or API data. */
-const SHELL_CACHE = 'trackroom-shell-v6.11.0';
+/* TRACKROOM v6.11.1 — public app shell. Never cache account, room or API data. */
+const SHELL_CACHE = 'trackroom-shell-v6.11.1';
 const SHELL_FILES = [
-  '/native-streaming.js?v=6.11.0', '/native-streaming.css?v=6.11.0',
-  '/offline.html', '/style.css?v=6.11.0', '/app.js?v=6.11.0', '/room-bubbles.js?v=6.11.0', '/room-bubbles.css?v=6.11.0', '/home.css?v=6.11.0', '/home.js?v=6.11.0',
-  '/catalog-filters.js?v=6.11.0', '/catalog-filters.css?v=6.11.0',
+  '/native-streaming.js?v=6.11.1', '/native-streaming.css?v=6.11.1',
+  '/offline.html', '/style.css?v=6.11.1', '/app.js?v=6.11.1', '/room-bubbles.js?v=6.11.1', '/room-bubbles.css?v=6.11.1', '/home.css?v=6.11.1', '/home.js?v=6.11.1',
+  '/catalog-filters.js?v=6.11.1', '/catalog-filters.css?v=6.11.1',
   '/login-prism.webp', '/fonts/bricolage.woff2', '/fonts/plex-sans.woff2', '/fonts/plex-mono.woff2',
   '/favicon.svg', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/icon-512.png',
