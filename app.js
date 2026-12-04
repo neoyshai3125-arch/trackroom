@@ -10,17 +10,13 @@ let catalogViewInfo = null;
 let searchCounter = 0;
 let bubbleSelectedId = null;
 let bubbleLastRender = '';
-// TRACKROOM v6.4: the previous smallest zoom is now the starting view.
-// The furthest zoom-out fits approximately 50 bubble positions on the current screen.
-const DEFAULT_BUBBLE_ZOOM = 0.52;
-const MAX_BUBBLE_ZOOM = 2.15;
-const OVERVIEW_BUBBLE_COUNT = 50;
-let bubbleCanvasCamera = { x: 0, y: 0, zoom: DEFAULT_BUBBLE_ZOOM };
-let bubbleRandomIndex = 0;
-let bubblePointerState = new Map();
-let bubbleDrag = null;
-let bubblePinch = null;
-let suppressBubbleClick = false;
+let roomBubbles = null;
+let lastShuffleSongId = null;
+let roomSearchFilters;
+const roomPreviewHistory = [];
+const roomPreviewSeen = new Set();
+let roomPlaybackScrub = null; // draft position while dragging the whole record
+let externalMediaMode = false; // UI follows real Android MediaSession after the user selects external playback
 let addPanelOpen = false;
 let roomMenuOpen = false;
 
@@ -42,20 +38,34 @@ async function api(path, options = {}) {
   if (!response.ok) throw new Error(data.error || `오류가 발생했습니다. (${response.status})`);
   return data;
 }
+window.TrackroomNativeStatus = (message, error = false) => toast(message, error);
+window.TrackroomPauseLocalPreview = () => dashboard.pausePreview();
+window.TrackroomRoomStreamSelectedId = () => bubbleSelectedId;
+window.TrackroomRoomStreamSongById = id => state.songs.find(song => song.id === id);
+window.TrackroomRoomStreamActiveSong = () => activeRoomPreview();
 const PLATFORM_NAMES = { spotify: 'Spotify', apple: 'Apple Music', melon: '멜론', genie: '지니뮤직', flo: 'FLO', bugs: '벅스', youtube: 'YouTube Music', other: '기타', none: '미설정' };
-function showAuth(mode = 'login') {
+function showAuth(mode = 'login', moveFocus = true) {
   state.authMode = mode;
-  $('loginTab').classList.toggle('active', mode === 'login');
-  $('registerTab').classList.toggle('active', mode === 'register');
-  $('registerExtra').classList.toggle('hidden', mode !== 'register');
-  $('authHeading').textContent = mode === 'register' ? '좋아하는 음악으로 연결되는 곳.' : '다시 만나서 반가워.';
-  $('authSubmit').innerHTML = mode === 'register' ? '회원가입하고 시작하기 <span>→</span>' : '로그인 <span>→</span>';
-  $('authPassword').autocomplete = mode === 'register' ? 'new-password' : 'current-password';
-  $('authForm').reset();
-  $('authOverlay').classList.remove('hidden');
-  $('authUsername').focus();
+  const registering = mode === 'register';
+  $('loginTab').classList.toggle('hidden', !registering);
+  $('registerTab').classList.toggle('hidden', registering);
+  $('registerExtra').classList.toggle('hidden', !registering);
+  $('authHeading').textContent = registering ? '회원가입' : '로그인';
+  $('authSubmit').textContent = registering ? '회원가입' : '로그인';
+  $('authPassword').autocomplete = registering ? 'new-password' : 'current-password';
+  $('authPassword').minLength = registering ? 10 : 0;
+  $('authPassword').value = '';
+  $('registerNickname').required = registering;
+  setPasswordVisibility(false);
+  $('authError').classList.add('hidden');
+  if (moveFocus) $('authHeading').focus();
 }
-function hideAuth() { $('authOverlay').classList.add('hidden'); }
+
+function setPasswordVisibility(visible) {
+  $('authPassword').type = visible ? 'text' : 'password';
+  $('passwordVisibility').setAttribute('aria-pressed', String(visible));
+  $('passwordVisibility').setAttribute('aria-label', visible ? '비밀번호 숨기기' : '비밀번호 표시');
+}
 function showProfile() {
   if (!state.user) return showAuth();
   $('profileUsername').textContent = '@' + state.user.username;
@@ -64,22 +74,28 @@ function showProfile() {
   $('profileOverlay').classList.remove('hidden');
 }
 function hideProfile() { $('profileOverlay').classList.add('hidden'); }
+function openRoomAccess(mode) {
+  const invite = mode === 'join';
+  $('joinForm').classList.toggle('hidden', !invite);
+  $('createForm').classList.toggle('hidden', invite);
+  $('welcomeInvite').setAttribute('aria-expanded', String(invite));
+  if (!$('roomAccess').open) $('roomAccess').showModal();
+  $(invite ? 'roomCodeInput' : 'roomName').focus();
+}
 function renderAccount() {
-  $('accountButton').textContent = state.user ? `${state.user.nickname} · 내 프로필` : '로그인 / 가입';
-  $('accountSummary').classList.toggle('logged-in', Boolean(state.user));
-  if (state.user) {
-    $('accountSummary').innerHTML = `<div class="summary-name">✳ ${escaped(state.user.nickname)}</div><div class="summary-platform">내 음악 플랫폼 · ${escaped(PLATFORM_NAMES[state.user.platform] || '미설정')}</div><button class="btn" type="button" id="authEntryButton">프로필 수정하기 ↗</button>`;
-    $('authEntryButton').addEventListener('click', showProfile);
-  } else {
-    $('accountSummary').innerHTML = '<p>추천방을 이용하려면 먼저 로그인해 줘.</p><button class="btn btn-primary" id="authEntryButton" type="button">회원가입 / 로그인 ↗</button>';
-    $('authEntryButton').addEventListener('click', () => showAuth('register'));
-  }
+  const signedIn = Boolean(state.user);
+  document.body.classList.toggle('welcome-signed-in', signedIn);
+  $('authOverlay').classList.toggle('hidden', signedIn);
+  $('dashboard').classList.toggle('hidden', !signedIn);
+  dashboard.setUser(state.user);
 }
 async function completeLogin(user) {
   state.user = user;
   renderAccount();
   preferSearchPlatform();
-  hideAuth();
+  $('authForm').reset();
+  showAuth('login', false);
+  dashboard.chooseTab('home');
   if (state.pendingInvite) {
     const code = state.pendingInvite;
     try {
@@ -98,11 +114,15 @@ async function submitAuth(event) {
     payload.platform = $('registerPlatform').value;
     if (!payload.nickname) return toast('닉네임을 입력해 줘.', true);
   }
+  $('authError').classList.add('hidden');
   setBusy(form, true);
   try {
     const data = await api(`/api/auth/${state.authMode === 'register' ? 'register' : 'login'}`, {method: 'POST', body: JSON.stringify(payload)});
     await completeLogin(data.user);
-  } catch(e) { toast(e.message, true); }
+  } catch(e) {
+    $('authError').textContent = e.message;
+    $('authError').classList.remove('hidden');
+  }
   finally { setBusy(form, false); }
 }
 async function submitProfile(event) {
@@ -124,6 +144,9 @@ async function logout() {
   try {
     await api('/api/auth/logout', {method: 'POST', body: '{}'});
     state.user = null;
+    state.pendingInvite = null;
+    $('authForm').reset();
+    showAuth('login', false);
     hideProfile();
     showLanding();
     renderAccount();
@@ -131,37 +154,54 @@ async function logout() {
   } catch(e) { toast(e.message, true); }
 }
 function setBusy(form, busy) {
-  [...form.querySelectorAll('button, input, textarea')].forEach(x => x.disabled = busy);
+  [...form.querySelectorAll('button, input, textarea, select')].forEach(x => x.disabled = busy);
   if (form.id === 'addSongForm') $('submitSong').disabled = busy || !selectedTrack;
 }
 function showLanding() {
   closeRoomMenu(false);
   document.body.classList.remove('room-active');
+  document.querySelector('meta[name="theme-color"]').content = '#ffffff';
+  document.title = 'TRACKROOM — 좋아하는 음악을 함께 발견하는 공간';
   state.roomCode = null;
   state.room = null;
+  state.songs = [];
+  resetRoomPreviewNavigation();
   clearInterval(refreshTimer);
   $('landing').classList.remove('hidden');
-  $('landingFooter').classList.remove('hidden');
   $('roomView').classList.add('hidden');
   closeAddPanel();
   closeBubbleDetail();
-  bubbleCanvasCamera = { x: 0, y: 0, zoom: DEFAULT_BUBBLE_ZOOM };
+  roomBubbles.clear();
   bubbleLastRender = '';
+  lastShuffleSongId = null;
   history.replaceState({}, '', '/');
-
+  if (state.user) {
+    dashboard.chooseTab('home');
+    dashboard.refresh();
+  }
   window.scrollTo({top:0,behavior:'smooth'});
 }
 function goToRoom(code) {
-  if (state.roomCode !== code) {
-    bubbleCanvasCamera = { x: 0, y: 0, zoom: DEFAULT_BUBBLE_ZOOM };
+  if ($('roomAccess').open) $('roomAccess').close();
+  const switchingRooms = state.roomCode !== code;
+  if (switchingRooms) {
+    state.songs = [];
+    resetRoomPreviewNavigation();
+    closeBubbleDetail();
+    roomBubbles.clear();
     bubbleLastRender = '';
-    bubbleSelectedId = null;
+    lastShuffleSongId = null;
   }
   closeRoomMenu(false);
   state.roomCode = code;
+  if (switchingRooms) {
+    const preview = dashboard.getPreview();
+    if ((preview.playing || preview.loading) && preview.track?.previewRoomCode !== code) dashboard.pausePreview();
+    syncRoomPreview();
+  }
   document.body.classList.add('room-active');
+  document.querySelector('meta[name="theme-color"]').content = '#fdfbff';
   $('landing').classList.add('hidden');
-  $('landingFooter').classList.add('hidden');
   $('roomView').classList.remove('hidden');
   history.replaceState({}, '', `/?room=${encodeURIComponent(code)}`);
   refreshRoom();
@@ -197,7 +237,11 @@ function parseTime(str) {
   if (value > 36000) throw new Error('구간이 너무 깁니다.');
   return value;
 }
-function timeLabel(value) { if (value === null || value === undefined) return ''; return `${Math.floor(value/60)}:${String(value%60).padStart(2,'0')}`; }
+function timeLabel(value) {
+  if (value === null || value === undefined) return '';
+  const seconds = Math.floor(value);
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
 function sourceLabel(url) {
   try {
     const h = new URL(url).hostname.toLowerCase();
@@ -210,46 +254,10 @@ function sourceLabel(url) {
     return '음악 링크';
   } catch { return '음악 링크'; }
 }
-function artGradient(title) {
-  const colors = [
-    'linear-gradient(135deg,#7f8364,#374839)',
-    'linear-gradient(135deg,#be9168,#73434b)',
-    'linear-gradient(135deg,#748da8,#42395d)',
-    'linear-gradient(135deg,#ad7598,#5b494b)',
-    'linear-gradient(135deg,#78a19a,#314e51)',
-    'linear-gradient(135deg,#afa76c,#575340)'
-  ];
+function artColor(title) {
+  const colors = ['#59654d', '#8c5b52', '#535978', '#79536c', '#3f696b', '#7e7350'];
   const n = [...title].reduce((a, c) => a+c.charCodeAt(0), 0);
   return colors[n%colors.length];
-}
-// -----------------------------------------------
-// TRACKROOM v5: spatial discovery canvas
-// -----------------------------------------------
-function bubblePosition(index) {
-  if (index === 0) return { x: 0, y: 0, size: 162 };
-  // A deterministic sunflower distribution: no rank or likes-based sizing.
-  const angle = index * 2.399963229728653;
-  const radius = 192 * Math.sqrt(index);
-  const size = 134 + (index * 37 % 25);
-  return { x: Math.round(Math.cos(angle) * radius), y: Math.round(Math.sin(angle) * radius), size };
-}
-function minimumBubbleZoom() {
-  const viewport = $('bubbleCanvas');
-  if (!viewport) return 0.12;
-  const width = viewport.clientWidth || window.innerWidth || 390;
-  const height = viewport.clientHeight || window.innerHeight || 740;
-  let extentX = 0;
-  let extentY = 0;
-  for (let i = 0; i < OVERVIEW_BUBBLE_COUNT; i++) {
-    const bubble = bubblePosition(i);
-    const radius = bubble.size / 2;
-    extentX = Math.max(extentX, Math.abs(bubble.x) + radius);
-    extentY = Math.max(extentY, Math.abs(bubble.y) + radius);
-  }
-  // Reserve padding for the room title and the mobile quick-action buttons.
-  const widthFit = width * 0.88 / (extentX * 2);
-  const heightFit = height * 0.83 / (extentY * 2);
-  return Math.min(DEFAULT_BUBBLE_ZOOM, Math.max(0.08, Math.min(widthFit, heightFit)));
 }
 // The iTunes Search API provides 100x100 artwork links. Apple CDN images
 // support larger size variants without an additional music-search request.
@@ -280,39 +288,28 @@ function bubbleProvider(song) {
   return song.sourceCatalog === 'itunes_store' ? 'iTunes Store' : song.sourceCatalog === 'lastfm' ? 'Last.fm' :
     (PLATFORM_NAMES[song.sourcePlatform] || sourceLabel(song.musicUrl));
 }
-function applyBubbleCamera() {
-  const {x, y, zoom} = bubbleCanvasCamera;
-  $('bubbleStage').style.transform = `translate3d(${x}px, ${y}px, 0) scale(${zoom})`;
-  $('bubbleZoomLabel').textContent = `${Math.round(zoom * 100)}%`;
-  $('bubbleCanvas').classList.toggle('zoomed-out', zoom < .8);
-  $('bubbleCanvas').classList.toggle('zoomed-in', zoom > 1.3);
-}
 function renderSongs() {
-  // Bubble positions are stable and independent of catalog search sorting.
-  const songs = [...state.songs].sort((a,b) => Number(a.id) - Number(b.id));
-  const signature = `${state.sort}|` + songs.map(s => [s.id,s.title,s.artist,s.artworkUrl,s.likeCount,s.liked,s.nickname,s.note,s.startSeconds,s.endSeconds].join('|')).join('~');
+  const songs = [...state.songs].sort((a, b) => Number(a.id) - Number(b.id));
+  const signature = JSON.stringify(songs);
   if (signature !== bubbleLastRender) {
     bubbleLastRender = signature;
-    $('bubbleStage').innerHTML = songs.map((song, index) => {
-      const p = bubblePosition(index);
-      const radius = p.size / 2;
-      return `<button type="button" class="music-bubble${song.id === bubbleSelectedId?' bubble-active':''}" data-song-id="${song.id}"
-        style="--bubble-x:${p.x}px;--bubble-y:${p.y}px;--bubble-size:${p.size}px;--bubble-art:${artGradient(song.title)}"
-        aria-label="${escaped(song.title)}, ${escaped(song.artist)}, ${escaped(song.nickname)}님의 추천. 상세 보기">
-          <span class="bubble-sphere">${bubbleArtwork(song)}</span>
-          <span class="bubble-name">${escaped(song.title)}</span>
-          <span class="bubble-artist">${escaped(song.artist)}</span>
-          <span class="bubble-dot" aria-hidden="true"></span>
-        </button>`;
-    }).join('');
-    if (bubbleSelectedId !== null) {
-      const selected = songs.find(song => song.id === bubbleSelectedId);
-      if (selected) renderBubbleDetail(selected); else closeBubbleDetail();
-    }
+    if (bubbleSelectedId !== null && !songs.some(song => song.id === bubbleSelectedId)) closeBubbleDetail();
+    roomBubbles.setSongs(songs.map(song => ({
+      id: song.id,
+      title: song.title,
+      label: `${song.title}, ${song.artist}, ${song.nickname}님의 추천`,
+      color: artColor(song.title),
+      artwork: bubbleArtwork(song)
+    })), bubbleSelectedId);
+    if (bubbleSelectedId !== null) renderBubbleDetail(songs.find(song => song.id === bubbleSelectedId));
   }
   $('bubbleCanvasEmpty').classList.toggle('hidden', songs.length > 0);
   $('bubbleCanvas').classList.toggle('is-empty', songs.length === 0);
-  applyBubbleCamera();
+  $('roomTrackCount').textContent = songs.length;
+  const preview = dashboard.getPreview();
+  if (preview.track?.previewRoomCode === state.roomCode && (preview.playing || preview.loading)
+      && !songs.some(song => song.id === preview.track.id)) dashboard.pausePreview();
+  syncRoomPreview();
 }
 function renderBubbleDetail(song) {
   const owned = song.userId === state.user?.id;
@@ -322,11 +319,12 @@ function renderBubbleDetail(song) {
     : '<span class="detail-record">♫</span>';
   const range = song.startSeconds !== null && song.startSeconds !== undefined
     ? `<div class="bubble-detail-range">♫ 추천 구간: ${timeLabel(song.startSeconds)}${song.endSeconds !== null ? ' – ' + timeLabel(song.endSeconds) : '부터'}</div>` : '';
-  $('bubbleDetailBody').innerHTML = `<div class="bubble-detail-art" style="--bubble-art:${artGradient(song.title)}">${art}</div>
+  $('bubbleDetailBody').innerHTML = `<div class="bubble-detail-art" style="--bubble-art:${artColor(song.title)}">${art}</div>
     <p class="bubble-detail-eyebrow">${escaped(provider)} · ${escaped(song.nickname)}님의 추천</p>
     <h3>${escaped(song.title)}</h3><p class="bubble-detail-artist">${escaped(song.artist)}</p>
     ${song.note ? `<p class="bubble-detail-note">“${escaped(song.note)}”</p>` : ''}
     ${range}
+    ${window.TrackroomStreaming?.enabled ? window.TrackroomStreaming.controls(song) : '<p class="trackroom-stream-hint">Spotify 연동을 확인하려면 방 메뉴 → Spotify / 스트리밍 연결을 열어 줘.</p>'}
     <div class="bubble-detail-actions">
       <button type="button" class="like bubble-like${song.liked ? ' liked':''}" data-action="like" data-id="${song.id}" aria-label="좋아요 ${song.likeCount}개">${song.liked ? '♥' : '♡'} ${song.likeCount}</button>
       ${song.musicUrl ? `<a class="bubble-link" href="${escaped(song.musicUrl)}" target="_blank" rel="noopener noreferrer">${escaped(provider)}에서 보기 ↗</a>` : ''}
@@ -334,19 +332,317 @@ function renderBubbleDetail(song) {
       ${owned ? `<button type="button" class="icon-plain bubble-delete" data-action="delete" data-id="${song.id}">삭제</button>` : ''}
     </div>`;
   $('bubbleDetail').classList.remove('hidden');
+  window.TrackroomStreaming?.bind($('bubbleDetail'));
 }
 function openBubbleDetail(songId) {
   const song = state.songs.find(song => song.id === songId);
   if (!song) return;
   bubbleSelectedId = songId;
-  $('bubbleStage').querySelectorAll('.music-bubble').forEach(el => el.classList.toggle('bubble-active', Number(el.dataset.songId)===songId));
+  roomBubbles.setSelected(songId);
   renderBubbleDetail(song);
+  return song;
 }
 function closeBubbleDetail() {
   bubbleSelectedId = null;
   $('bubbleDetail').classList.add('hidden');
-  $('bubbleStage').querySelectorAll('.bubble-active').forEach(el => el.classList.remove('bubble-active'));
+  roomBubbles.setSelected(null);
 }
+function resetRoomPreviewNavigation() {
+  roomPreviewHistory.length = 0;
+  roomPreviewSeen.clear();
+  syncRoomPreview();
+}
+
+function activeRoomPreview(preview = dashboard.getPreview()) {
+  if (!state.roomCode || preview.track?.previewRoomCode !== state.roomCode) return null;
+  return state.songs.find(song => song.id === preview.track.id) || null;
+}
+
+function updateRoomPreviewCover(cover, original, size) {
+  if (cover.dataset.original === original) return;
+  cover.dataset.original = original;
+  cover.classList.toggle('hidden', !original);
+  if (original) cover.src = highResArtworkUrl(original, size);
+  else cover.removeAttribute('src');
+}
+
+// The modal is a browser top-layer element: elements left behind in #roomView
+// are obscured by its backdrop. Reparent the EXISTING bar (with its listeners)
+// while expanded, and restore it when the dialog closes. This avoids a second
+// audio element or an out-of-sync duplicate player.
+function dockRoomPreviewBar() {
+  const bar = $('roomPreviewBar');
+  const overlay = $('roomPlaybackOverlay');
+  if (bar.parentElement !== overlay) overlay.appendChild(bar);
+}
+function restoreRoomPreviewBar() {
+  const bar = $('roomPreviewBar');
+  const overlay = $('roomPlaybackOverlay');
+  if (bar.parentElement === overlay) overlay.parentElement.insertBefore(bar, overlay);
+}
+
+// In external mode the EXISTING circular player displays the real Android app state.
+// Never claim a room recommendation is playing if the external app reports a different track.
+function roomPlaybackSource(preview = dashboard.getPreview()) {
+  if (!externalMediaMode) return preview;
+  const native = window.TrackroomStreaming?.state?.();
+  if (!native?.connected || native.provider !== window.TrackroomStreaming?.preferred?.()) {
+    return {...preview, duration:0, position:0, playing:false, loading:false,
+      status:'스트리밍 앱 연결 대기', cover:null};
+  }
+  const track = activeRoomPreview(preview);
+  const norm = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,'').trim();
+  const exact = track && norm(native.title) === norm(track.title) && norm(native.artist) === norm(track.artist);
+  return {
+    ...preview, duration:Math.max(0,Number(native.durationMs)||0)/1000,
+    position:Math.max(0,Number(native.positionMs)||0)/1000,
+    playing:native.state === 'playing', loading:native.state === 'buffering',
+    status:`${native.providerName || '외부 앱'} · ${native.state === 'playing'?'재생 중':native.state === 'paused'?'일시정지':'연결됨'}`,
+    cover:exact ? preview.cover : null,
+    externalTitle:native.title || '곡 제목 확인 불가', externalArtist:native.artist || ''
+  };
+}
+function sendRoomExternal(action, seconds = 0) {
+  const native = window.TrackroomStreaming?.state?.();
+  if (!native?.connected) return toast('음악 앱의 재생 세션이 아직 연결되지 않았어.',true);
+  window.TrackroomStreaming.send(action, {provider:native.provider,
+    ...(action === 'seek' ? {toMs:String(Math.max(0,Math.round(seconds*1000)))} : {})});
+}
+
+// Same clockwise time-to-angle conversion as Home's circular DJ dial.
+// Preview time is committed to the EXISTING audio element on pointer release.
+function renderRoomPlaybackDial(preview = roomPlaybackSource()) {
+  const dial = $('roomPlaybackDial');
+  const duration = Math.max(0, Number(preview.duration) || 0);
+  const position = Math.max(0, Math.min(duration,
+    roomPlaybackScrub ? roomPlaybackScrub.position : (Number(preview.position) || 0)));
+  const fraction = duration ? position / duration : 0;
+  const angle = fraction * Math.PI * 2 - Math.PI / 2;
+  const handle = $('roomPlaybackHandle');
+  handle.setAttribute('cx', (50 + Math.cos(angle) * 47).toFixed(3));
+  handle.setAttribute('cy', (50 + Math.sin(angle) * 47).toFixed(3));
+  dial.setAttribute('aria-disabled', String(!duration));
+  dial.setAttribute('aria-valuemax', String(Math.floor(duration)));
+  dial.setAttribute('aria-valuenow', String(Math.floor(position)));
+  dial.setAttribute('aria-valuetext', `${timeLabel(position)} / ${timeLabel(duration)}`);
+  $('roomPlaybackOverlay').style.setProperty('--room-preview-progress', String(fraction * 100));
+}
+
+// Angles are measured around the entire album disc, not only the rim.
+// Use the angular difference from the previous touch position so placing a
+// finger anywhere does NOT jump the preview to that absolute clock position.
+function roomPlaybackAngle(event) {
+  const bounds = $('roomPlaybackCover').getBoundingClientRect();
+  const dx = event.clientX - (bounds.left + bounds.width / 2);
+  const dy = event.clientY - (bounds.top + bounds.height / 2);
+  // Near the centre atan2 becomes unstable. The play/pause button owns
+  // this area; ignore residual touch events that begin just outside it.
+  if (Math.hypot(dx, dy) < bounds.width * .13) return null;
+  return Math.atan2(dy, dx);
+}
+function shortestPlaybackTurn(current, last) {
+  // Follow the shortest angular movement across the -PI / +PI boundary.
+  return Math.atan2(Math.sin(current - last), Math.cos(current - last));
+}
+function initRoomPlaybackDial() {
+  const dial = $('roomPlaybackDial');
+  const cover = $('roomPlaybackCover').parentElement;
+  const previewDuration = () => Math.max(0, Number(roomPlaybackSource().duration) || 0);
+  dial.addEventListener('pointerdown', event => {
+    const duration = previewDuration();
+    if (event.button !== 0 || !duration || roomPlaybackScrub || !$('roomPlaybackOverlay').open) return;
+    const angle = roomPlaybackAngle(event);
+    if (angle === null) return;
+    event.preventDefault();
+    roomPlaybackScrub = {
+      id: event.pointerId, angle, moved: false,
+      position: Math.min(duration, Math.max(0, Number(roomPlaybackSource().position) || 0))
+    };
+    dial.setPointerCapture(event.pointerId);
+    dial.classList.add('scrubbing');
+    cover.classList.add('scrubbing');
+    renderRoomPlaybackDial();
+  });
+  dial.addEventListener('pointermove', event => {
+    const current = roomPlaybackScrub;
+    if (!current || current.id !== event.pointerId) return;
+    const angle = roomPlaybackAngle(event);
+    if (angle === null) return;
+    const change = shortestPlaybackTurn(angle, current.angle);
+    current.angle = angle;
+    if (Math.abs(change) < .001) return;
+    current.moved = true;
+    const duration = previewDuration();
+    current.position = Math.max(0, Math.min(duration - .05,
+      current.position + change / (2 * Math.PI) * duration));
+    // Only advance the preview position; the album artwork stays stationary.
+    renderRoomPlaybackDial();
+  });
+  const finish = event => {
+    const current = roomPlaybackScrub;
+    if (!current || current.id !== event.pointerId) return;
+    const commit = event.type === 'pointerup' && current.moved;
+    const position = current.position;
+    roomPlaybackScrub = null;
+    dial.classList.remove('scrubbing');
+    cover.classList.remove('scrubbing');
+    if (commit) {
+      if (externalMediaMode) sendRoomExternal('seek',position);
+      else dashboard.seekPreview(position);
+    }
+    renderRoomPlaybackDial();
+    if (dial.hasPointerCapture(event.pointerId)) dial.releasePointerCapture(event.pointerId);
+  };
+  for (const kind of ['pointerup','pointercancel','lostpointercapture']) dial.addEventListener(kind, finish);
+  // Keep the same keyboard accessibility as the previous annular seek control.
+  dial.addEventListener('keydown', event => {
+    const offsets = {ArrowLeft:-5, ArrowDown:-5, ArrowRight:5, ArrowUp:5};
+    const duration = previewDuration();
+    if (!duration || !(event.key in offsets || event.key === 'Home' || event.key === 'End')) return;
+    event.preventDefault();
+    const now = Number(roomPlaybackSource().position) || 0;
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? duration : now + offsets[event.key];
+    const seekTo = Math.max(0, Math.min(duration - .05, next));
+    if (externalMediaMode) sendRoomExternal('seek',seekTo);
+    else dashboard.seekPreview(seekTo);
+    renderRoomPlaybackDial();
+  });
+}
+
+function openRoomPlayback() {
+  const streamSlot = $('roomStreamControls');
+  if (streamSlot) {
+    const track = activeRoomPreview();
+    streamSlot.innerHTML = window.TrackroomStreaming?.enabled && track ? window.TrackroomStreaming.controls(track) : '';
+    window.TrackroomStreaming?.bind(streamSlot);
+  }
+
+  const overlay = $('roomPlaybackOverlay');
+  const preview = dashboard.getPreview();
+  const song = activeRoomPreview(preview);
+  if (overlay.open || !song) return;
+  closeBubbleDetail();
+  const stage = $('bubbleStage');
+  const viewport = stage.getBoundingClientRect();
+  let largest = 0;
+  for (const bubble of stage.querySelectorAll('.music-bubble')) {
+    const rect = bubble.getBoundingClientRect();
+    if (rect.right > viewport.left && rect.left < viewport.right &&
+        rect.bottom > viewport.top && rect.top < viewport.bottom) {
+      largest = Math.max(largest, rect.width);
+    }
+  }
+  overlay.style.setProperty('--room-playback-diameter', `${Math.max(184, Math.round(largest * 2))}px`);
+  dockRoomPreviewBar();
+  try { overlay.showModal(); }
+  catch (error) { restoreRoomPreviewBar(); throw error; }
+  syncRoomPreview(preview);
+}
+
+function syncRoomPreview(preview = dashboard.getPreview()) {
+  const song = activeRoomPreview(preview);
+  const display = roomPlaybackSource(preview);
+  const active = Boolean(song);
+  const overlay = $('roomPlaybackOverlay');
+  $('roomPreviewBar').classList.toggle('hidden', !active);
+  $('roomView').classList.toggle('has-room-preview', active);
+  document.body.classList.toggle('room-has-active-preview', active);
+  const previous = active && roomPreviewHistory.some(id => state.songs.some(item => item.id === id && id !== song.id));
+  const next = active && state.songs.length > 1;
+  roomBubbles?.setPreview(active ? {id: song.id, playing: display.playing, loading: display.loading, previous, next} : null);
+  if (!active) {
+    if (overlay.open) overlay.close();
+    return;
+  }
+
+  updateRoomPreviewCover($('roomPreviewCover'), display.cover, 180);
+  $('roomPreviewTitle').textContent = display.externalTitle || song.title;
+  $('roomPreviewArtist').textContent = display.externalArtist ?? song.artist;
+  if ($('roomPreviewStatus').textContent !== display.status) $('roomPreviewStatus').textContent = display.status;
+  const store = $('roomPreviewStore');
+  store.classList.toggle('hidden', !preview.store);
+  if (preview.store) {
+    store.href = preview.store;
+    store.textContent = new URL(preview.store).hostname === 'itunes.apple.com' ? 'iTunes Store ↗' : 'Apple Music ↗';
+  } else store.removeAttribute('href');
+  const playLabel = externalMediaMode ? (display.playing ? '음악 앱 일시정지' : '음악 앱 재생') : display.loading ? '미리듣기 준비 취소' : display.playing ? '일시정지' : '미리듣기 재생';
+  const playPath = display.playing || display.loading ? 'M7 4h4v16H7zm7 0h4v16h-4z' : 'M7 4l14 8L7 20z';
+  $('roomPreviewPlay').setAttribute('aria-label', playLabel);
+  $('roomPreviewPlayIcon').setAttribute('d', playPath);
+  $('roomPreviewPrevious').disabled = !previous;
+  $('roomPreviewNext').disabled = !next;
+  $('roomPlaybackPrevious').disabled = !previous;
+  $('roomPlaybackNext').disabled = !next;
+  const seek = $('roomPreviewSeek');
+  seek.disabled = !display.duration || (externalMediaMode && !window.TrackroomStreaming?.state?.()?.canSeek);
+  if (document.activeElement !== seek || !seek.matches(':active')) {
+    seek.max = String(display.duration || 1);
+    seek.value = String(display.duration ? display.position : 0);
+  }
+  $('roomPreviewTime').textContent = display.duration ? `${timeLabel(display.position)} / ${timeLabel(display.duration)}` : '0:00 / –:––';
+  const progress = display.duration ? Math.min(100, display.position / display.duration * 100) : 0;
+  $('bubbleStage').style.setProperty('--room-preview-progress', String(progress));
+
+  const playbackTitle = $('roomPlaybackTitle');
+  if (playbackTitle.textContent !== (display.externalTitle || song.title)) playbackTitle.textContent = display.externalTitle || song.title;
+  if (!overlay.open) return;
+  updateRoomPreviewCover($('roomPlaybackCover'), display.cover, 600);
+  overlay.style.setProperty('--room-playback-art', artColor(song.title));
+  renderRoomPlaybackDial(display);
+  $('roomPlaybackArtist').textContent = display.externalArtist ?? song.artist;
+  $('roomPlaybackToggle').setAttribute('aria-label', playLabel);
+  $('roomPlaybackIcon').setAttribute('d', playPath);
+  const status = $('roomPlaybackStatus');
+  const message = display.status === 'Apple 미리듣기' ? '' : display.status;
+  if (status.textContent !== message) status.textContent = message;
+  status.classList.toggle('hidden', !message);
+}
+
+function startRoomPreview(song, keepHistory = true) {
+  externalMediaMode = false; // selecting another room song explicitly returns to local preview
+  const current = activeRoomPreview();
+  if (keepHistory && current && current.id !== song.id) {
+    roomPreviewHistory.push(current.id);
+    if (roomPreviewHistory.length > 100) roomPreviewHistory.shift();
+  }
+  roomPreviewSeen.add(song.id);
+  void dashboard.selectTrack({...song, previewRoomCode: state.roomCode});
+  roomBubbles.focus(song.id, true);
+}
+
+function roomPreviewAction(action) {
+  const current = activeRoomPreview();
+  if (!current) return;
+  if (externalMediaMode) {
+    if (action === 'toggle') return sendRoomExternal(roomPlaybackSource().playing ? 'pause' : 'play');
+    return sendRoomExternal(action);
+  }
+  if (action === 'toggle') {
+    dashboard.togglePreview();
+    return;
+  }
+  let song;
+  if (action === 'previous') {
+    while (!song && roomPreviewHistory.length) {
+      const id = roomPreviewHistory.pop();
+      song = state.songs.find(item => item.id === id && id !== current.id);
+    }
+  } else if (action === 'next') {
+    const candidates = state.songs.filter(item => item.id !== current.id);
+    if (!candidates.length) return;
+    let unplayed = candidates.filter(item => !roomPreviewSeen.has(item.id));
+    if (!unplayed.length) {
+      roomPreviewSeen.clear();
+      roomPreviewSeen.add(current.id);
+      unplayed = candidates;
+    }
+    song = unplayed[Math.floor(Math.random() * unplayed.length)];
+  }
+  if (!song) return;
+  if (bubbleSelectedId !== null) openBubbleDetail(song.id);
+  startRoomPreview(song, action !== 'previous');
+}
+
 function openRoomMenu() {
   if (!state.roomCode || roomMenuOpen) return;
   closeAddPanel();
@@ -380,104 +676,78 @@ function closeAddPanel() {
   $('addPanelBackdrop').classList.add('hidden');
   $('openAddPanel').setAttribute('aria-expanded','false');
 }
-function setBubbleZoom(newZoom, clientX, clientY) {
-  const viewport = $('bubbleCanvas');
-  const rect = viewport.getBoundingClientRect();
-  const x = (clientX ?? (rect.left+rect.width/2)) - (rect.left + rect.width/2);
-  const y = (clientY ?? (rect.top+rect.height/2)) - (rect.top + rect.height/2);
-  const previousZoom = bubbleCanvasCamera.zoom;
-  const target = Math.min(MAX_BUBBLE_ZOOM, Math.max(minimumBubbleZoom(), newZoom));
-  const ratio = target / previousZoom;
-  bubbleCanvasCamera.x = x - (x - bubbleCanvasCamera.x) * ratio;
-  bubbleCanvasCamera.y = y - (y - bubbleCanvasCamera.y) * ratio;
-  bubbleCanvasCamera.zoom = target;
-  applyBubbleCamera();
-}
-function panToSongIndex(index) {
-  const position = bubblePosition(index);
-  const zoom = bubbleCanvasCamera.zoom;
-  bubbleCanvasCamera.x = -position.x * zoom;
-  bubbleCanvasCamera.y = -position.y * zoom;
-  applyBubbleCamera();
-}
 function initBubbleCanvas() {
-  const viewport = $('bubbleCanvas');
-  const stage = $('bubbleStage');
-  const localPosition = (event) => {
-    const r = viewport.getBoundingClientRect();
-    return { x: event.clientX - r.left - r.width/2, y: event.clientY - r.top - r.height/2 };
-  };
-  stage.addEventListener('click', e => {
-    if (suppressBubbleClick) { suppressBubbleClick = false; return; }
-    const bubble = e.target.closest('[data-song-id]');
-    if (bubble) openBubbleDetail(Number(bubble.dataset.songId));
+  const canvas = $('bubbleCanvas');
+  roomBubbles = window.TrackroomRoomBubbles.mount($('bubbleStage'), {
+    onSelect: songId => {
+      const song = state.songs.find(item => item.id === songId);
+      if (!song) return;
+      if (activeRoomPreview()?.id === songId) openBubbleDetail(songId);
+      else {
+        startRoomPreview(song);
+        openRoomPlayback();
+      }
+    },
+    onControl: roomPreviewAction,
+    onZoom: zoom => { $('bubbleZoomLabel').textContent = `${Math.round(zoom * 100)}%`; }
   });
-  viewport.addEventListener('pointerdown', e => {
-    if (e.target.closest('.canvas-controls, .bubble-detail, .canvas-empty')) return;
-    bubblePointerState.set(e.pointerId, { x:e.clientX, y:e.clientY });
-    if (bubblePointerState.size === 1) {
-      bubbleDrag = { x:e.clientX, y:e.clientY, originX:bubbleCanvasCamera.x, originY:bubbleCanvasCamera.y, moved:false };
-    } else if (bubblePointerState.size === 2) {
-      const [p1,p2] = [...bubblePointerState.values()];
-      const dx=p1.x-p2.x, dy=p1.y-p2.y;
-      bubblePinch = { distance:Math.hypot(dx,dy), zoom:bubbleCanvasCamera.zoom, center:{ x:(p1.x+p2.x)/2, y:(p1.y+p2.y)/2 } };
-      bubbleDrag=null;
-    }
-    if (e.pointerType !== 'mouse') viewport.setPointerCapture(e.pointerId);
+  window.addEventListener('trackroom:external-stream', () => {
+    externalMediaMode = true;
+    dashboard.pausePreview();
+    syncRoomPreview();
   });
-  viewport.addEventListener('pointermove', e => {
-    if (!bubblePointerState.has(e.pointerId)) return;
-    bubblePointerState.set(e.pointerId, { x:e.clientX, y:e.clientY });
-    if (bubblePointerState.size === 2 && bubblePinch) {
-      const [a,b] = [...bubblePointerState.values()];
-      const dx=a.x-b.x,dy=a.y-b.y;
-      setBubbleZoom(bubblePinch.zoom * Math.hypot(dx,dy)/bubblePinch.distance, (a.x+b.x)/2,(a.y+b.y)/2);
-      suppressBubbleClick = true;
-      return;
-    }
-    if (!bubbleDrag) return;
-    const dx=e.clientX-bubbleDrag.x,dy=e.clientY-bubbleDrag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 6) {
-      bubbleDrag.moved=true;
-      if (e.pointerType === 'mouse' && !viewport.hasPointerCapture(e.pointerId)) viewport.setPointerCapture(e.pointerId);
-    }
-    if (bubbleDrag.moved) {
-      bubbleCanvasCamera.x=bubbleDrag.originX+dx;
-      bubbleCanvasCamera.y=bubbleDrag.originY+dy;
-      viewport.classList.add('is-dragging');
-      applyBubbleCamera();
-    }
+  window.addEventListener('trackroom:media-session', () => {
+    if (externalMediaMode) syncRoomPreview();
   });
-  const releasePointer = e => {
-    if (bubbleDrag?.moved || bubblePinch) {
-      suppressBubbleClick=true;
-      // A synthetic click can follow pointerup; clear suppression after the event loop.
-      setTimeout(() => { suppressBubbleClick=false; }, 0);
-    }
-    bubblePointerState.delete(e.pointerId);
-    bubbleDrag=null;
-    bubblePinch=null;
-    viewport.classList.remove('is-dragging');
-    if (viewport.hasPointerCapture(e.pointerId)) viewport.releasePointerCapture(e.pointerId);
-  };
-  viewport.addEventListener('pointerup',releasePointer);
-  viewport.addEventListener('pointercancel',releasePointer);
-  window.addEventListener('resize', () => {
-    if (!document.body.classList.contains('room-active')) return;
-    if (bubbleCanvasCamera.zoom < minimumBubbleZoom()) setBubbleZoom(minimumBubbleZoom());
+  window.addEventListener('trackroom:media-tick', () => {
+    if (externalMediaMode) syncRoomPreview();
   });
-  viewport.addEventListener('wheel',e=>{if (e.target.closest('.bubble-detail')) return; e.preventDefault(); setBubbleZoom(bubbleCanvasCamera.zoom * (e.deltaY > 0 ? .9 : 1.1), e.clientX,e.clientY);},{passive:false});
-  viewport.addEventListener('keydown', e=> {
-    if (e.target !== viewport) return;
-    const move=65;
-    if (e.key==='ArrowLeft') bubbleCanvasCamera.x+=move;
-    else if (e.key==='ArrowRight') bubbleCanvasCamera.x-=move;
-    else if (e.key==='ArrowUp') bubbleCanvasCamera.y+=move;
-    else if (e.key==='ArrowDown') bubbleCanvasCamera.y-=move;
-    else if (e.key==='+' || e.key==='=') setBubbleZoom(bubbleCanvasCamera.zoom*1.12);
-    else if (e.key==='-') setBubbleZoom(bubbleCanvasCamera.zoom/1.12);
+  dashboard.watchPreview(syncRoomPreview);
+  $('roomPreviewPlay').addEventListener('click', () => roomPreviewAction('toggle'));
+  $('roomPreviewPrevious').addEventListener('click', () => roomPreviewAction('previous'));
+  $('roomPreviewNext').addEventListener('click', () => roomPreviewAction('next'));
+  $('roomPreviewDetails').addEventListener('click', openRoomPlayback);
+  const playbackOverlay = $('roomPlaybackOverlay');
+  $('roomPlaybackClose').addEventListener('click', () => playbackOverlay.close());
+  playbackOverlay.addEventListener('close', restoreRoomPreviewBar);
+  playbackOverlay.addEventListener('click', event => {
+    if (event.target === playbackOverlay) playbackOverlay.close();
+  });
+  $('roomPlaybackToggle').addEventListener('click', () => roomPreviewAction('toggle'));
+  $('roomPlaybackPrevious').addEventListener('click', () => roomPreviewAction('previous'));
+  $('roomPlaybackNext').addEventListener('click', () => roomPreviewAction('next'));
+  initRoomPlaybackDial();
+  playbackOverlay.addEventListener('close', () => {
+    roomPlaybackScrub = null;
+    $('roomPlaybackDial').classList.remove('scrubbing');
+    $('roomPlaybackCover').parentElement.classList.remove('scrubbing');
+  });
+  window.TrackroomStreaming?.bind($('roomPlaybackOverlay'));
+  $('roomPlaybackDetails').addEventListener('click', () => {
+    const song = activeRoomPreview();
+    playbackOverlay.close();
+    if (song) openBubbleDetail(song.id);
+  });
+  $('roomPreviewSeek').addEventListener('input', event => {
+    if (!externalMediaMode) dashboard.seekPreview(Number(event.currentTarget.value));
+  });
+  $('roomPreviewSeek').addEventListener('change', event => {
+    if (externalMediaMode) sendRoomExternal('seek',Number(event.currentTarget.value));
+  });
+  for (const cover of [$('roomPreviewCover'), $('roomPlaybackCover')]) {
+    cover.addEventListener('error', () => {
+      if (cover.dataset.original && cover.src !== cover.dataset.original) cover.src = cover.dataset.original;
+      else cover.classList.add('hidden');
+    });
+  }
+  const directions = {ArrowLeft: [-65, 0], ArrowRight: [65, 0], ArrowUp: [0, -65], ArrowDown: [0, 65]};
+  canvas.addEventListener('keydown', event => {
+    if (event.target !== canvas && !event.target.closest('.music-bubble')) return;
+    if (Object.prototype.hasOwnProperty.call(directions, event.key)) roomBubbles.pan(...directions[event.key]);
+    else if (event.key === '+' || event.key === '=') roomBubbles.zoomBy(1.12);
+    else if (event.key === '-') roomBubbles.zoomBy(1 / 1.12);
     else return;
-    e.preventDefault(); applyBubbleCamera();
+    event.preventDefault();
   });
   $('bubbleRestoreCovers').addEventListener('click', async () => {
     if (!state.roomCode) return;
@@ -490,15 +760,15 @@ function initBubbleCanvas() {
     } catch(e) { toast(e.message,true); }
     finally { button.disabled = false; }
   });
-  $('bubbleZoomIn').addEventListener('click',()=>setBubbleZoom(bubbleCanvasCamera.zoom*1.2));
-  $('bubbleZoomOut').addEventListener('click',()=>setBubbleZoom(bubbleCanvasCamera.zoom/1.2));
-  const resetView = () => { bubbleCanvasCamera={x:0,y:0,zoom:DEFAULT_BUBBLE_ZOOM}; applyBubbleCamera(); closeBubbleDetail(); };
+  $('bubbleZoomIn').addEventListener('click', () => roomBubbles.zoomBy(1.2));
+  $('bubbleZoomOut').addEventListener('click', () => roomBubbles.zoomBy(1 / 1.2));
+  const resetView = () => { roomBubbles.reset(); closeBubbleDetail(); };
   const shuffleView = () => {
     if (state.songs.length < 2) return toast('새로운 영역을 탐색하려면 노래를 두 곡 이상 등록해 줘.');
-    bubbleRandomIndex = (bubbleRandomIndex + 1 + Math.floor(Math.random()*Math.max(1,state.songs.length-1))) % state.songs.length;
-    bubbleCanvasCamera.zoom = DEFAULT_BUBBLE_ZOOM;
-    panToSongIndex(bubbleRandomIndex);
+    const candidates = state.songs.filter(song => song.id !== lastShuffleSongId);
+    lastShuffleSongId = candidates[Math.floor(Math.random() * candidates.length)].id;
     closeBubbleDetail();
+    roomBubbles.focus(lastShuffleSongId);
   };
   $('bubbleReset').addEventListener('click',resetView);
   $('mobileFocus').addEventListener('click',resetView);
@@ -529,9 +799,15 @@ async function joinRoom(event) {
   event.preventDefault();
   const form = event.currentTarget;
   try {
-    if (!state.user) { state.pendingInvite = $('roomCodeInput').value.replace(/\s/g,'').toUpperCase(); showAuth('register'); throw new Error('로그인 후 이용해 줘.'); }
     const code = $('roomCodeInput').value.replace(/\s/g,'').toUpperCase();
     if (!/^[A-HJ-NP-Z2-9]{8}$/.test(code)) throw new Error('8자리 초대 코드를 확인해 주세요.');
+    if (!state.user) {
+      state.pendingInvite = code;
+      $('roomAccess').close();
+      showAuth('login');
+      toast('로그인하면 초대받은 방으로 이동해요.');
+      return;
+    }
     setBusy(form,true);
     await api(`/api/rooms/${code}/join`,{method:'POST',body:'{}'});
     goToRoom(code);
@@ -562,16 +838,19 @@ function clearSelected() {
   $('selectedTrack').innerHTML = '';
   $('selectedTrack').classList.add('hidden');
   $('songFormExtra').classList.add('hidden');
+  $('selectedSongLinks').innerHTML = '';
   $('submitSong').disabled = true;
+  $('catalogResults').querySelectorAll('.catalog-result.is-selected').forEach(row => row.classList.remove('is-selected'));
 }
 function renderSelected(track) {
-  const art = track.artworkUrl ? `<img src="${escaped(track.artworkUrl)}" alt="앨범 커버" />` : '<span class="no-art">♫</span>';
-  $('selectedTrack').innerHTML = `<div class="chosen-cover">${art}</div><div class="chosen-info"><small>✓ 선택된 음원 · ${escaped(catalogLabel(track.sourceCatalog))}</small><strong>${escaped(track.title)}</strong><span>${escaped(track.artist)}</span><a href="${escaped(track.musicUrl)}" target="_blank" rel="noopener noreferrer">원본 음원 확인 ↗</a>${track.artworkStoreUrl ? `<a href="${escaped(track.artworkStoreUrl)}" target="_blank" rel="noopener noreferrer">iTunes Store에서 보기 ↗</a>` : ''}</div><button class="chosen-clear" type="button" id="clearTrack" aria-label="선택 취소">✕</button>`;
+  $('selectedTrack').innerHTML = `<span class="chosen-count">선택한 곡 1곡</span><span class="chosen-summary"><strong>${escaped(track.title)}</strong><span class="chosen-dot" aria-hidden="true">·</span><span>${escaped(track.artist)}</span></span><button class="chosen-clear" type="button" id="clearTrack" aria-label="선택 취소">×</button>`;
+  const originalLink = track.musicUrl ? `<a href="${escaped(track.musicUrl)}" target="_blank" rel="noopener noreferrer">원본 음원 확인 ↗</a>` : '';
+  const storeLink = track.artworkStoreUrl ? `<a href="${escaped(track.artworkStoreUrl)}" target="_blank" rel="noopener noreferrer">iTunes Store에서 보기 ↗</a>` : '';
+  $('selectedSongLinks').innerHTML = originalLink + storeLink;
   $('selectedTrack').classList.remove('hidden');
   $('songFormExtra').classList.remove('hidden');
   $('submitSong').disabled = false;
   $('clearTrack').addEventListener('click', clearSelected);
-  $('selectedTrack').scrollIntoView({behavior:'smooth',block:'nearest'});
 }
 // Fill missing covers one song at a time so every search result gets a fair
 // lookup, without a blocking request or an Apple API burst.
@@ -602,8 +881,6 @@ async function resolveSearchCovers(seq) {
         }
         if (selectedTrack?.sourceId === original.sourceId && selectedTrack?.sourcePlatform === 'lastfm') {
           selectedTrack = updated;
-          const cover = $('selectedTrack').querySelector('.chosen-cover');
-          if (cover) cover.innerHTML = `<img src="${escaped(updated.artworkUrl)}" alt="앨범 커버" onerror="this.parentElement.textContent='♫'" />`;
         }
       }
       if (seq === searchCounter) $('searchStatus').textContent =
@@ -699,20 +976,21 @@ function renderCatalogResults() {
     const label = escaped(song.title);
     if (song.itemType === 'artist') {
       const descriptor = song.genre ? escaped(song.genre) : escaped(catalogLabel(song.sourceCatalog));
-      return `<div class="catalog-result catalog-artist-result" data-track-index="${i}" role="listitem"><button class="catalog-artist-main" type="button" data-index="${i}" data-catalog-action="artist" aria-label="${label} 아티스트의 앨범과 곡 보기">${artistPortrait(song)}<span class="catalog-result-info"><strong>${label}</strong><span>아티스트 프로필</span><small>${descriptor}</small></span><span class="catalog-choose">프로필 ↗</span></button></div>`;
+      return `<div class="catalog-result catalog-artist-result dash-row" data-track-index="${i}" role="listitem"><button class="catalog-artist-main dash-row-open" type="button" data-index="${i}" data-catalog-action="artist" aria-label="${label} 아티스트의 앨범과 곡 보기"><span class="dash-row-art is-artist">${artistPortrait(song)}</span><span class="catalog-result-info dash-row-text"><strong>${label}</strong><small>아티스트 · ${descriptor}</small></span><span class="catalog-choose dash-row-chevron" aria-hidden="true">›</span></button></div>`;
     }
     const isAlbum = song.itemType === 'album';
     const art = song.artworkUrl
       ? `<img src="${escaped(highResArtworkUrl(song.artworkUrl))}" data-original-src="${escaped(song.artworkUrl)}" loading="lazy" alt="" onerror="if(!this.dataset.retriedOriginal && this.src!==this.dataset.originalSrc){this.dataset.retriedOriginal='1';this.src=this.dataset.originalSrc;}else{this.parentElement.textContent='♫'}" />`
       : '<span class="no-art">♫</span>';
-    const details = `<span class="catalog-result-info"><strong>${label}</strong><span>${escaped(song.artist)}</span><small>${isAlbum ? '앨범 · 전체 수록곡' : escaped(catalogLabel(song.sourceCatalog))}${!isAlbum && song.album ? ' · '+escaped(song.album) : ''}${!isAlbum && song.durationMs ? ' · '+formatDuration(song.durationMs) : ''}</small></span>`;
+    const meta = [song.artist, isAlbum ? '앨범' : (song.album || ''), !isAlbum && song.durationMs ? formatDuration(song.durationMs) : ''].filter(Boolean).map(escaped).join(' · ');
+    const details = `<span class="catalog-result-info dash-row-text"><strong>${label}</strong><small>${meta}</small></span>`;
     const artLabel = escaped(isAlbum ? `${song.title} 앨범 수록곡 보기` : `${song.title}의 앨범 수록곡 보기`);
     const cover = isAlbumView
-      ? `<span class="catalog-art">${art}</span>`
-      : `<button class="catalog-art catalog-art-button" type="button" data-index="${i}" data-catalog-action="album" title="앨범 전체 보기" aria-label="${artLabel}">${art}<span class="album-art-hint" aria-hidden="true">↗</span></button>`;
+      ? `<span class="catalog-art dash-row-art">${art}</span>`
+      : `<button class="catalog-art catalog-art-button dash-row-art" type="button" data-index="${i}" data-catalog-action="album" title="앨범 전체 보기" aria-label="${artLabel}">${art}<span class="album-art-hint" aria-hidden="true">↗</span></button>`;
     const action = isAlbum ? 'album' : 'select';
-    const cta = isAlbum ? '수록곡 ↗' : '선택 ↗';
-    return `<div class="catalog-result" data-track-index="${i}" role="listitem">${cover}<button type="button" class="catalog-result-main" data-index="${i}" data-catalog-action="${action}" aria-label="${label} ${isAlbum ? '앨범 열기' : '추천곡 선택'}">${details}<span class="catalog-choose">${cta}</span></button></div>`;
+    const isChosen = !isAlbum && !!selectedTrack?.selectionToken && selectedTrack.selectionToken === song.selectionToken;
+    return `<div class="catalog-result dash-row${isChosen ? ' is-selected' : ''}" data-track-index="${i}" role="listitem">${cover}<button type="button" class="catalog-result-main dash-row-open" data-index="${i}" data-catalog-action="${action}" aria-label="${label} ${isAlbum ? '앨범 열기' : '추천곡 선택'}" ${isChosen ? 'aria-pressed="true"' : 'aria-pressed="false"'}>${details}<span class="catalog-choose ${isAlbum ? 'dash-row-chevron' : 'room-result-pick'}" aria-hidden="true">${isAlbum ? '›' : '+'}</span></button></div>`;
   }).join('');
 }
 function clearAlbumNavigation() {
@@ -850,13 +1128,13 @@ async function searchSongs(event) {
   button.disabled = true;
   $('searchStatus').textContent = '음원을 검색하고 있어…';
   try {
-    const data = await api(`/api/catalog/search?${new URLSearchParams({platform,q,kind})}`);
+    const data = await api(`/api/catalog/search?${new URLSearchParams({platform,q,kind,...roomSearchFilters.params()})}`);
     if (seq !== searchCounter) return;
     catalogResults = data.results || [];
     catalogView = kind === 'artist' ? 'artist-profiles' : 'search';
     $('searchStatus').textContent = catalogResults.length
-      ? `${catalogResults.length}${kind === 'artist' ? '개 아티스트 프로필 발견 · 프로필을 누르면 해당 아티스트의 곡을 볼 수 있어.' : kind === 'album' ? '개 앨범 발견 · 앨범을 누르면 수록곡을 볼 수 있어.' : '곡 발견 · 인기순(검색 순위 기준)·최신순(발매일 기준)으로 정렬할 수 있어.'}`
-      : '검색 결과가 없어. 다른 검색어로 다시 시도해 봐.';
+      ? `검색 결과 ${catalogResults.length}개${kind === 'artist' ? ' · 아티스트를 선택하세요' : kind === 'album' ? ' · 앨범을 선택하세요' : ''}`
+      : '검색 결과가 없어요. 다른 검색어를 입력해 보세요.';
     renderCatalogResults();
     if (kind === 'artist' && catalogResults.length) void resolveArtistPhotos(seq, q);
     if (platform === 'lastfm' && kind === 'track') void resolveSearchCovers(seq);
@@ -883,8 +1161,12 @@ async function selectSearchResult(event) {
   }
   selectedTrack = song;
   renderSelected(song);
-  [...$('catalogResults').querySelectorAll('.catalog-result')].forEach(el =>
-    el.classList.toggle('is-selected', Number(el.dataset.trackIndex) === Number(trigger.dataset.index)));
+  [...$('catalogResults').querySelectorAll('.catalog-result')].forEach(el => {
+    const chosen = Number(el.dataset.trackIndex) === Number(trigger.dataset.index);
+    el.classList.toggle('is-selected', chosen);
+    const action = el.querySelector('[data-catalog-action="select"]');
+    if (action) action.setAttribute('aria-pressed', String(chosen));
+  });
 }
 async function addSong(event) {
   event.preventDefault();
@@ -947,19 +1229,26 @@ async function copyShare() {
   } catch { window.prompt('초대 링크를 복사해 줘:',url); }
 }
 async function init() {
-  $('homeBtn').addEventListener('click',showLanding);
-  $('accountButton').addEventListener('click', () => state.user ? showProfile() : showAuth());
+  dashboard.init();
+  $('homeBtn').addEventListener('click', () => dashboard.chooseTab('home'));
+  $('accountButton').addEventListener('click', showProfile);
+  $('welcomeInvite').addEventListener('click', () => openRoomAccess('join'));
+  $('closeRoomAccess').addEventListener('click', () => $('roomAccess').close());
+  $('roomAccess').addEventListener('close', () => $('welcomeInvite').setAttribute('aria-expanded', 'false'));
+  document.querySelectorAll('[data-room-action]').forEach(button => {
+    button.addEventListener('click', () => openRoomAccess(button.dataset.roomAction));
+  });
+  $('passwordVisibility').addEventListener('click', () => setPasswordVisibility($('authPassword').type === 'password'));
   $('authForm').addEventListener('submit',submitAuth);
   $('profileForm').addEventListener('submit',submitProfile);
   $('loginTab').addEventListener('click',() => showAuth('login'));
   $('registerTab').addEventListener('click',() => showAuth('register'));
-  $('closeAuth').addEventListener('click',hideAuth);
   $('closeProfile').addEventListener('click',hideProfile);
   $('logoutButton').addEventListener('click',logout);
-  $('authOverlay').addEventListener('click', e => { if(e.target === e.currentTarget) hideAuth(); });
   $('profileOverlay').addEventListener('click', e => { if(e.target === e.currentTarget) hideProfile(); });
   document.addEventListener('keydown', e => {
-    if (e.key === 'Escape') { hideAuth(); hideProfile(); closeBubbleDetail(); closeAddPanel(); closeRoomMenu(); }
+    if ($('roomPlaybackOverlay').open) return;
+    if (e.key === 'Escape') { hideProfile(); closeInstallHelp(); closeBubbleDetail(); closeAddPanel(); closeRoomMenu(); }
     if (e.key === 'Tab' && roomMenuOpen && !$('roomMenu').classList.contains('hidden')) {
       const focusable = [...$('roomMenu').querySelectorAll('button:not(:disabled)')];
       const first = focusable[0], last = focusable[focusable.length - 1];
@@ -970,13 +1259,29 @@ async function init() {
   $('createForm').addEventListener('submit',createRoom);
   $('joinForm').addEventListener('submit',joinRoom);
   $('addSongForm').addEventListener('submit',addSong);
+  roomSearchFilters = window.TrackroomCatalogFilters.mount($('roomCatalogFilters'), {
+    platform: () => $('catalogPlatform').value,
+    onChange: () => {
+      ++searchCounter;
+      clearSelected();
+      clearAlbumNavigation();
+      catalogResults = [];
+      $('catalogResults').replaceChildren();
+      $('catalogSearchForm').querySelector('[type="submit"]').disabled = false;
+      $('searchStatus').textContent = '선택한 조건으로 검색해 줘.';
+    }
+  });
   $('catalogSearchForm').addEventListener('submit', searchSongs);
   $('catalogResultSort').addEventListener('change', () => {
     renderCatalogResults();
     const selectedKey = selectedTrack?.sourceId;
     if (selectedKey) {
-      [...$('catalogResults').querySelectorAll('.catalog-result')].forEach(b =>
-        b.classList.toggle('is-selected', catalogResults[Number(b.dataset.trackIndex)]?.sourceId === selectedKey));
+      [...$('catalogResults').querySelectorAll('.catalog-result')].forEach(b => {
+        const chosen = catalogResults[Number(b.dataset.trackIndex)]?.sourceId === selectedKey;
+        b.classList.toggle('is-selected', chosen);
+        const action = b.querySelector('[data-catalog-action="select"]');
+        if (action) action.setAttribute('aria-pressed', String(chosen));
+      });
     }
   });
   $('catalogResults').addEventListener('click', selectSearchResult);
@@ -986,7 +1291,25 @@ async function init() {
     const album = catalogViewInfo?.albums?.[Number(trigger.dataset.albumIndex)];
     if (album?.selectionToken) await openAlbumFromResult(album, trigger);
   });
-  $('catalogSearchMode').addEventListener('change', () => { ++searchCounter; clearSelected(); clearAlbumNavigation(); catalogResults=[]; $('catalogResults').innerHTML=''; $('searchStatus').textContent='검색 기준을 변경했어. 다시 검색해 줘.'; });
+  const syncSearchTabs = () => {
+    const selectedMode = $('catalogSearchMode').value;
+    $('catalogSearchForm').querySelectorAll('[data-catalog-mode]').forEach(tab => {
+      const active = tab.dataset.catalogMode === selectedMode;
+      tab.classList.toggle('is-active', active);
+      tab.setAttribute('aria-pressed', String(active));
+    });
+  };
+  $('catalogSearchForm').querySelectorAll('[data-catalog-mode]').forEach(tab => tab.addEventListener('click', () => {
+    if ($('catalogSearchMode').value === tab.dataset.catalogMode) return;
+    $('catalogSearchMode').value = tab.dataset.catalogMode;
+    $('catalogSearchMode').dispatchEvent(new Event('change', {bubbles:true}));
+  }));
+  $('catalogSearchMode').addEventListener('change', () => {
+    syncSearchTabs();
+    ++searchCounter; clearSelected(); clearAlbumNavigation(); catalogResults=[]; $('catalogResults').innerHTML='';
+    $('searchStatus').textContent='검색 기준을 변경했어요. 다시 검색해 주세요.';
+  });
+  syncSearchTabs();
   $('songQuery').addEventListener('input', () => {
     ++searchCounter;
     clearSelected(); clearAlbumNavigation(); catalogResults = []; $('catalogResults').innerHTML = '';
@@ -994,15 +1317,26 @@ async function init() {
   });
 
   initBubbleCanvas();
-  $('catalogPlatform').addEventListener('change', () => {++searchCounter;clearSelected();clearAlbumNavigation();catalogResults=[];$('catalogResults').innerHTML='';$('searchStatus').textContent='검색 서비스를 변경했어. 새로 검색해 줘.';catalogHint();});
+  $('catalogPlatform').addEventListener('change', () => {roomSearchFilters.update();++searchCounter;clearSelected();clearAlbumNavigation();catalogResults=[];$('catalogResults').innerHTML='';$('searchStatus').textContent='검색 서비스를 변경했어. 새로 검색해 줘.';catalogHint();});
   $('albumBack').addEventListener('click', backToAlbumResults);
   $('roomMenuToggle').addEventListener('click', () => roomMenuOpen ? closeRoomMenu() : openRoomMenu());
   $('roomMenuClose').addEventListener('click', () => closeRoomMenu());
   $('roomMenuBackdrop').addEventListener('click', () => closeRoomMenu());
   $('shareBtn').addEventListener('click', () => { closeRoomMenu(false); copyShare(); });
   $('roomMenuRestoreCovers').addEventListener('click', () => { closeRoomMenu(false); $('bubbleRestoreCovers').click(); });
+  $('roomMenuStreaming').addEventListener('click', () => {
+    closeRoomMenu(false);
+    showProfile();
+    if (!$('profileOverlay').classList.contains('hidden')) $('streamingSettings').scrollIntoView({block:'nearest'});
+  });
   $('roomMenuProfile').addEventListener('click', () => { closeRoomMenu(false); showProfile(); });
+  $('installAppHome').addEventListener('click', requestPwaInstall);
+  $('roomMenuInstallApp').addEventListener('click', () => { closeRoomMenu(false); requestPwaInstall(); });
+  $('closeInstallHelp').addEventListener('click', closeInstallHelp);
+  $('installHelpCloseButton').addEventListener('click', closeInstallHelp);
+  $('installHelpOverlay').addEventListener('click', event => { if(event.target === event.currentTarget) closeInstallHelp(); });
   $('roomMenuHome').addEventListener('click', showLanding);
+  showAuth('login', false);
   renderAccount();
   catalogHint();
   try {
@@ -1028,4 +1362,55 @@ async function init() {
     } else toast('초대 코드가 올바르지 않아.', true);
   }
 }
+
+// TRACKROOM v6.5: install as a PWA without changing the backend or member data.
+let pendingPwaPrompt = null;
+const pwaStandalone = () => window.matchMedia?.('(display-mode: standalone)')?.matches || navigator.standalone === true;
+window.addEventListener('beforeinstallprompt', event => {
+  event.preventDefault();
+  pendingPwaPrompt = event;
+});
+window.addEventListener('appinstalled', () => {
+  pendingPwaPrompt = null;
+  toast('TRACKROOM 앱이 설치됐어!');
+});
+function closeInstallHelp() { $('installHelpOverlay').classList.add('hidden'); }
+function installHelpText() {
+  if (/iPad|iPhone|iPod/.test(navigator.userAgent)) {
+    return '브라우저의 공유 버튼(□↑)을 누르고 「홈 화면에 추가」를 선택해. 옵션이 보이면 「웹 앱으로 열기」를 켜면 돼.';
+  }
+  if (/Android/i.test(navigator.userAgent)) {
+    return 'Chrome 또는 삼성 인터넷의 오른쪽 위 메뉴(⋮)에서 「앱 설치」 또는 「홈 화면에 추가」를 선택해.';
+  }
+  return '브라우저 주소창의 설치 아이콘 또는 메뉴(⋮)에서 「TRACKROOM 설치」를 선택해.';
+}
+async function requestPwaInstall() {
+  if (pwaStandalone()) { toast('이미 TRACKROOM 앱으로 실행 중이야.'); return; }
+  if (pendingPwaPrompt) {
+    const prompt = pendingPwaPrompt;
+    pendingPwaPrompt = null;
+    // Call prompt synchronously from the user's click handler (user gesture).
+    try {
+      prompt.prompt();
+      const choice = await prompt.userChoice;
+      if (choice?.outcome === 'accepted') toast('설치 요청을 보냈어!');
+    } catch { showPwaInstallHelp(); }
+    return;
+  }
+  showPwaInstallHelp();
+}
+function showPwaInstallHelp() {
+  $('installHelpText').textContent = installHelpText();
+  $('installHelpOverlay').classList.remove('hidden');
+}
+function registerPwaWorker() {
+  if (!('serviceWorker' in navigator)) return;
+  if (location.protocol !== 'https:' && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') return;
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js', {scope: '/', updateViaCache: 'none'})
+      .catch(error => console.info('TRACKROOM PWA worker not available:', error));
+  });
+}
+registerPwaWorker();
+
 init();
