@@ -1,4 +1,4 @@
-// TRACKROOM v6.10.0: Android MediaSession sync. No notification text/audio is collected.
+// TRACKROOM v6.11.0: Spotify account playback + existing Android MediaSession. No audio is copied.
 (() => {
   'use strict';
   const enabled = /TRACKROOMAndroid\/0\.1/.test(navigator.userAgent);
@@ -45,7 +45,11 @@
           <small class="trackroom-media-artist" data-media-artist></small>
           <small class="trackroom-media-desc" data-media-description>TRACKROOM은 음악 앱의 오디오를 복사하거나 저장하지 않아.</small>
         </div>
-        <button type="button" class="trackroom-media-permission" data-media-permission hidden>안드로이드 알림 접근 권한 연결</button>
+        <button type="button" class="trackroom-media-permission" data-media-permission hidden>계정 연결하기</button>
+        <div class="trackroom-spotify-actions" data-spotify-tools hidden>
+          <button type="button" data-spotify-open>Spotify 앱 열기</button>
+          <button type="button" data-spotify-disconnect>Spotify 연결 해제</button>
+        </div>
         <button type="button" class="trackroom-media-refresh" data-media-refresh>상태 새로고침</button>
         <div class="trackroom-media-player" data-media-player hidden>
           <input class="trackroom-media-seek" data-media-seek type="range" min="0" max="100" step="1000" value="0" aria-label="외부 음악 앱 재생 위치" />
@@ -60,7 +64,7 @@
           <small class="trackroom-media-support" data-media-support></small>
         </div>
       </section>
-      <small class="trackroom-stream-hint">멜론 등: 지원되는 MediaSession 제어 · Spotify: 별도 계정 인증 API도 사용 가능. 곡 자동 재생은 앱 지원 여부에 따라 달라져.</small>
+      <small class="trackroom-stream-hint">Spotify: 내 계정으로 로그인해 Spotify 앱의 음악을 재생하고 상태를 연동해. 음원은 TRACKROOM에 저장되지 않아. 멜론 등은 Android 미디어 세션을 이용해.</small>
     </section>`;
   }
 
@@ -81,9 +85,18 @@
     return true;
   }
 
+  function liveState() {
+    if (!snapshot || snapshot.provider !== 'spotify' || snapshot.state !== 'playing') return snapshot;
+    const elapsed = Math.max(0, Date.now() - (Number(snapshot.observedAtMs) || Date.now()));
+    const length = Math.max(0, Number(snapshot.durationMs) || 0);
+    const position = Math.max(0, Number(snapshot.positionMs) || 0);
+    return {...snapshot, positionMs:Math.min(length || Number.MAX_SAFE_INTEGER, position + elapsed)};
+  }
+
   function updatePanels() {
     if (!enabled) return;
     const selected = preferred();
+    const snapshot = liveState();
     document.querySelectorAll('[data-trackroom-stream]').forEach(panel => {
       const status = panel.querySelector('[data-media-badge]');
       const title = panel.querySelector('[data-media-title]');
@@ -94,25 +107,34 @@
       const player = panel.querySelector('[data-media-player]');
       if (!status || !title || !permission || !player) return;
       const matches = snapshot?.provider === selected;
+      const spotifyMode = selected === 'spotify';
       const canRead = matches && snapshot.permission === true;
       const connected = canRead && snapshot.connected === true;
-      status.textContent = !snapshot || !matches ? '확인 중' : !canRead ? '권한 필요' : connected ? '연결됨' : '재생 대기';
+      status.textContent = !snapshot || !matches ? '확인 중' : !canRead ? (spotifyMode ? '계정 연결 전' : '권한 필요') : connected ? '연결됨' : '재생 대기';
       status.dataset.status = connected ? 'connected' : !canRead ? 'permission' : 'waiting';
-      permission.hidden = canRead || !matches && !!snapshot;
+      permission.hidden = canRead || (!matches && !!snapshot);
+      permission.textContent = spotifyMode ? 'Spotify 계정 연결하기' : '안드로이드 알림 접근 권한 연결';
       refresh.hidden = !canRead && matches;
+      const spotifyTools = panel.querySelector('[data-spotify-tools]');
+      if (spotifyTools) spotifyTools.hidden = !spotifyMode || !canRead;
       player.hidden = !connected;
       if (!canRead) {
-        title.textContent = 'Android 음악 재생 정보 연결';
+        title.textContent = spotifyMode ? 'Spotify 계정 연결' : 'Android 음악 재생 정보 연결';
         artist.textContent = '';
-        desc.textContent = '사용자가 알림 접근 권한을 허용해야 음악 앱의 MediaSession을 읽을 수 있어.';
+        desc.textContent = spotifyMode
+          ? 'Spotify Premium 계정으로 연결해 줘. Android 알림 접근 권한은 필요하지 않아.'
+          : '사용자가 알림 접근 권한을 허용해야 음악 앱의 MediaSession을 읽을 수 있어.';
       } else if (!connected) {
         title.textContent = `${snapshot.providerName || '음악 앱'}에서 재생 중인 곡이 없어`;
         artist.textContent = '';
-        desc.textContent = '음악 앱을 열고 먼저 아무 곡이나 재생한 뒤 상태를 새로고침해 줘.';
+        desc.textContent = snapshot.message || (spotifyMode
+          ? 'Spotify 앱을 열고 곡을 재생하거나 TRACKROOM에서 원하는 곡을 골라 줘.'
+          : '음악 앱을 열고 먼저 아무 곡이나 재생한 뒤 상태를 새로고침해 줘.');
       } else {
         title.textContent = snapshot.title || '곡 제목을 제공하지 않음';
         artist.textContent = [snapshot.artist,snapshot.album].filter(Boolean).join(' · ');
-        desc.textContent = snapshot.state === 'playing' ? '음악 앱에서 재생 중' : snapshot.state === 'paused' ? '음악 앱에서 일시정지됨' : '재생 상태 확인 중';
+        desc.textContent = (snapshot.state === 'playing' ? '음악 앱에서 재생 중' : snapshot.state === 'paused' ? '음악 앱에서 일시정지됨' : '재생 상태 확인 중') +
+          (snapshot.deviceName ? ` · ${snapshot.deviceName}` : '');
         const seek = panel.querySelector('[data-media-seek]');
         const duration = Math.max(0, Number(snapshot.durationMs) || 0);
         const position = Math.max(0, Number(snapshot.positionMs) || 0);
@@ -167,13 +189,15 @@
 
   // User-initiated commands only. Nothing is automatically dispatched to music apps.
   document.addEventListener('click', event => {
-    const btn = event.target.closest('[data-trackroom-stream-play], [data-media-command], [data-media-permission], [data-media-refresh]');
+    const btn = event.target.closest('[data-trackroom-stream-play], [data-media-command], [data-media-permission], [data-media-refresh], [data-spotify-open], [data-spotify-disconnect]');
     if (!btn || !enabled) return;
     const panel = btn.closest('[data-trackroom-stream]');
     if (!panel) return;
     event.preventDefault();
     const provider = panel.querySelector('.trackroom-stream-select')?.value || preferred();
-    if (btn.matches('[data-media-permission]')) return send('permission', {provider});
+    if (btn.matches('[data-media-permission]')) return send(provider === 'spotify' ? 'connect' : 'permission', {provider});
+    if (btn.matches('[data-spotify-open]')) return send('openApp', {provider:'spotify'});
+    if (btn.matches('[data-spotify-disconnect]')) return send('disconnect', {provider:'spotify'});
     if (btn.matches('[data-media-refresh]')) return send('sync', {provider});
     if (btn.matches('[data-media-command]')) {
       if (btn.disabled) return;
@@ -218,5 +242,11 @@
     if (typeof data.message === 'string') window.TrackroomNativeStatus?.(data.message, !data.ok);
   });
   document.addEventListener('DOMContentLoaded', () => { if (enabled) send('sync', {provider:preferred()}); });
-  window.TrackroomStreaming = {enabled,controls,bind,play,preferred,send,formatTime,state:()=>snapshot};
+  if (enabled) setInterval(() => {
+    if (!document.hidden && snapshot?.provider === 'spotify' && snapshot.state === 'playing') {
+      updatePanels();
+      window.dispatchEvent(new CustomEvent('trackroom:media-tick'));
+    }
+  }, 1000);
+  window.TrackroomStreaming = {enabled,controls,bind,play,preferred,send,formatTime,state:liveState};
 })();

@@ -57,10 +57,10 @@ def test_web_panel_deployed_with_cache_busting():
     css=content('public/native-streaming.css')
     js=content('public/native-streaming.js')
     sw=content('public/sw.js')
-    assert 'v6.10.0</span>' in html
-    assert '/native-streaming.js?v=6.10.0' in html
-    assert '/native-streaming.css?v=6.10.0' in html
-    assert 'trackroom-shell-v6.10.0' in sw
+    assert 'v6.11.0</span>' in html
+    assert '/native-streaming.js?v=6.11.0' in html
+    assert '/native-streaming.css?v=6.11.0' in html
+    assert 'trackroom-shell-v6.11.0' in sw
     assert 'trackroom-media-panel' in css
     assert 'trackroom:media-session' in js
     assert 'data-media-command="playFromSearch"' in js

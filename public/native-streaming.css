@@ -42,3 +42,12 @@ html.trackroom-android body.room-active .room-playback-feature::-webkit-scrollba
 .trackroom-media-search{margin-bottom:7px}
 .trackroom-media-player[hidden],.trackroom-media-permission[hidden],.trackroom-media-refresh[hidden],.trackroom-media-search[hidden],.trackroom-media-buttons button[hidden]{display:none !important}
 @media(max-width:390px){.trackroom-media-panel{padding:10px}.trackroom-media-buttons{gap:7px}.trackroom-media-buttons button{min-width:40px}}
+
+/* v6.11.0: Spotify connect actions and visibility fallback */
+.trackroom-spotify-actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}
+.trackroom-spotify-actions[hidden]{display:none !important}
+.trackroom-spotify-actions button{flex:1;min-width:105px;min-height:39px;border:1px solid #d4c4df;
+  border-radius:10px;background:#fff;color:#52326d;font:inherit;font-size:12px;font-weight:700;padding:7px 9px}
+.trackroom-spotify-actions [data-spotify-open]{background:#f1e8f8;border-color:#bba2d0}
+.trackroom-spotify-actions button:focus-visible,.trackroom-stream-play:focus-visible,
+.trackroom-media-player button:focus-visible{outline:3px solid #9858cc;outline-offset:2px}

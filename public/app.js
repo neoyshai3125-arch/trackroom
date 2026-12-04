@@ -699,6 +699,9 @@ function initBubbleCanvas() {
   window.addEventListener('trackroom:media-session', () => {
     if (externalMediaMode) syncRoomPreview();
   });
+  window.addEventListener('trackroom:media-tick', () => {
+    if (externalMediaMode) syncRoomPreview();
+  });
   dashboard.watchPreview(syncRoomPreview);
   $('roomPreviewPlay').addEventListener('click', () => roomPreviewAction('toggle'));
   $('roomPreviewPrevious').addEventListener('click', () => roomPreviewAction('previous'));
