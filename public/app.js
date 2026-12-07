@@ -16,6 +16,8 @@ let roomSearchFilters;
 const roomPreviewHistory = [];
 const roomPreviewSeen = new Set();
 let roomPlaybackScrub = null; // draft position while dragging the whole record
+let externalRoomTrack = null;
+let externalRoomProvider = "";
 let externalMediaMode = false; // UI follows real Android MediaSession after the user selects external playback
 let addPanelOpen = false;
 let roomMenuOpen = false;
@@ -348,14 +350,16 @@ function closeBubbleDetail() {
   roomBubbles.setSelected(null);
 }
 function resetRoomPreviewNavigation() {
+  externalRoomTrack = null; externalRoomProvider = ""; externalMediaMode = false;
   roomPreviewHistory.length = 0;
   roomPreviewSeen.clear();
   syncRoomPreview();
 }
 
 function activeRoomPreview(preview = dashboard.getPreview()) {
-  if (!state.roomCode || preview.track?.previewRoomCode !== state.roomCode) return null;
-  return state.songs.find(song => song.id === preview.track.id) || null;
+  const track = externalMediaMode ? externalRoomTrack : preview.track;
+  if (!state.roomCode || track?.previewRoomCode !== state.roomCode) return null;
+  return state.songs.find(song => song.id === track.id) || null;
 }
 
 function updateRoomPreviewCover(cover, original, size) {
@@ -386,25 +390,28 @@ function restoreRoomPreviewBar() {
 function roomPlaybackSource(preview = dashboard.getPreview()) {
   if (!externalMediaMode) return preview;
   const native = window.TrackroomStreaming?.state?.();
-  if (!native?.connected || native.provider !== window.TrackroomStreaming?.preferred?.()) {
-    return {...preview, duration:0, position:0, playing:false, loading:false,
-      status:'스트리밍 앱 연결 대기', cover:null};
-  }
   const track = activeRoomPreview(preview);
-  const norm = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/\s+/g,'').trim();
-  const exact = track && norm(native.title) === norm(track.title) && norm(native.artist) === norm(track.artist);
+  const cover = track?.artworkUrl || null;
+  const base = {...preview, track:externalRoomTrack, store:'', cover};
+  const norm = value => String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu,'');
+  const confirmed = externalRoomProvider === 'spotify'
+    ? Boolean(externalRoomTrack?.requestId && native?.requestId === externalRoomTrack.requestId)
+    : Boolean(track && norm(native?.title) === norm(track.title) && norm(native?.artist) === norm(track.artist));
+  if (!native?.connected || native.provider !== externalRoomProvider || !confirmed) {
+    return {...base, duration:0, position:0, playing:false, loading:false,
+      status:externalRoomProvider === 'spotify' ? 'Spotify 재생 확인 대기' : '스트리밍 앱 연결 대기'};
+  }
   return {
-    ...preview, duration:Math.max(0,Number(native.durationMs)||0)/1000,
+    ...base, duration:Math.max(0,Number(native.durationMs)||0)/1000,
     position:Math.max(0,Number(native.positionMs)||0)/1000,
     playing:native.state === 'playing', loading:native.state === 'buffering',
     status:`${native.providerName || '외부 앱'} · ${native.state === 'playing'?'재생 중':native.state === 'paused'?'일시정지':'연결됨'}`,
-    cover:exact ? preview.cover : null,
-    externalTitle:native.title || '곡 제목 확인 불가', externalArtist:native.artist || ''
+    externalTitle:native.title || track?.title, externalArtist:native.artist || track?.artist
   };
 }
 function sendRoomExternal(action, seconds = 0) {
   const native = window.TrackroomStreaming?.state?.();
-  if (!native?.connected) return toast('음악 앱의 재생 세션이 아직 연결되지 않았어.',true);
+  if (!native?.connected || !roomPlaybackSource().duration || native.provider !== externalRoomProvider) return toast('선택한 곡의 재생 상태를 아직 확인하지 못했어.',true);
   window.TrackroomStreaming.send(action, {provider:native.provider,
     ...(action === 'seek' ? {toMs:String(Math.max(0,Math.round(seconds*1000)))} : {})});
 }
@@ -560,10 +567,10 @@ function syncRoomPreview(preview = dashboard.getPreview()) {
   $('roomPreviewArtist').textContent = display.externalArtist ?? song.artist;
   if ($('roomPreviewStatus').textContent !== display.status) $('roomPreviewStatus').textContent = display.status;
   const store = $('roomPreviewStore');
-  store.classList.toggle('hidden', !preview.store);
-  if (preview.store) {
-    store.href = preview.store;
-    store.textContent = new URL(preview.store).hostname === 'itunes.apple.com' ? 'iTunes Store ↗' : 'Apple Music ↗';
+  store.classList.toggle('hidden', !display.store);
+  if (display.store) {
+    store.href = display.store;
+    store.textContent = new URL(display.store).hostname === 'itunes.apple.com' ? 'iTunes Store ↗' : 'Apple Music ↗';
   } else store.removeAttribute('href');
   const playLabel = externalMediaMode ? (display.playing ? '음악 앱 일시정지' : '음악 앱 재생') : display.loading ? '미리듣기 준비 취소' : display.playing ? '일시정지' : '미리듣기 재생';
   const playPath = display.playing || display.loading ? 'M7 4h4v16H7zm7 0h4v16h-4z' : 'M7 4l14 8L7 20z';
@@ -599,23 +606,32 @@ function syncRoomPreview(preview = dashboard.getPreview()) {
 }
 
 function startRoomPreview(song, keepHistory = true) {
-  externalMediaMode = false; // selecting another room song explicitly returns to local preview
   const current = activeRoomPreview();
   if (keepHistory && current && current.id !== song.id) {
     roomPreviewHistory.push(current.id);
     if (roomPreviewHistory.length > 100) roomPreviewHistory.shift();
   }
   roomPreviewSeen.add(song.id);
-  void dashboard.selectTrack({...song, previewRoomCode: state.roomCode});
+  if (window.TrackroomStreaming?.enabled) {
+    const track = {...song, previewRoomCode:state.roomCode, requestId:window.TrackroomStreaming.newRequestId()};
+    externalMediaMode = true; externalRoomTrack = track; externalRoomProvider = 'spotify';
+    dashboard.pausePreview();
+    syncRoomPreview();
+    if (!window.TrackroomStreaming.play(track, 'spotify')) toast('Spotify에 보낼 곡 정보가 부족해.', true);
+  } else {
+    externalMediaMode = false; externalRoomTrack = null; externalRoomProvider = '';
+    void dashboard.selectTrack({...song, previewRoomCode: state.roomCode});
+  }
   roomBubbles.focus(song.id, true);
 }
 
 function roomPreviewAction(action) {
   const current = activeRoomPreview();
   if (!current) return;
-  if (externalMediaMode) {
-    if (action === 'toggle') return sendRoomExternal(roomPlaybackSource().playing ? 'pause' : 'play');
-    return sendRoomExternal(action);
+  if (externalMediaMode && action === 'toggle') {
+    const display = roomPlaybackSource();
+    if (!display.duration) return startRoomPreview(current, false);
+    return sendRoomExternal(display.playing ? 'pause' : 'play');
   }
   if (action === 'toggle') {
     dashboard.togglePreview();
@@ -691,7 +707,11 @@ function initBubbleCanvas() {
     onControl: roomPreviewAction,
     onZoom: zoom => { $('bubbleZoomLabel').textContent = `${Math.round(zoom * 100)}%`; }
   });
-  window.addEventListener('trackroom:external-stream', () => {
+  window.addEventListener('trackroom:external-stream', event => {
+    const track = event.detail?.track;
+    if (!track || !state.songs.some(song => song.id === track.id)) return;
+    externalRoomTrack = {...track, previewRoomCode:state.roomCode};
+    externalRoomProvider = event.detail.provider;
     externalMediaMode = true;
     dashboard.pausePreview();
     syncRoomPreview();

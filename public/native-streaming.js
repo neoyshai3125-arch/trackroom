@@ -1,4 +1,4 @@
-// TRACKROOM v6.11.2: Spotify account playback + existing Android MediaSession. No audio is copied.
+// TRACKROOM v6.11.4: Spotify account playback + existing Android MediaSession. No audio is copied.
 (() => {
   'use strict';
   const enabled = /(?:^|\s)TRACKROOMAndroid\/[0-9]+(?:\.[0-9]+)*(?=\s|$)/i.test(navigator.userAgent);
@@ -33,7 +33,7 @@
     try { stored = localStorage.getItem(STORAGE) || ''; } catch {}
     const profile = window.TRACKROOM_USER_PLATFORM || '';
     return SERVICES.some(x => x[0] === stored) ? stored :
-      SERVICES.some(x => x[0] === profile) ? profile : 'melon';
+      enabled ? 'spotify' : SERVICES.some(x => x[0] === profile) ? profile : 'melon';
   }
   const safeHTML = value => String(value ?? '').replace(/[&<>"']/g,
     c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -92,12 +92,22 @@
     dispatchNative(`trackroom-native://media?${params.toString()}`);
     return true;
   }
+  let requestSequence = 0;
+  function newRequestId() { return `${Date.now()}-${++requestSequence}`; }
   function play(track, provider) {
     if (!enabled || !track?.title || !track?.artist) return false;
     if (!SERVICES.some(s => s[0] === provider)) return false;
+    if (provider === 'spotify') {
+      try { localStorage.setItem(STORAGE, 'spotify'); } catch {}
+      if (snapshot?.provider !== 'spotify') snapshot = null;
+    }
+    const spotifyId = track.sourcePlatform === 'spotify' && /^[A-Za-z0-9]{22}$/.test(String(track.sourceId || '')) ? String(track.sourceId) : '';
     const params = new URLSearchParams({provider,
+      album:String(track.album || '').slice(0,160),
+      durationMs:String(Math.max(0,Math.round(Number(track.durationMs)||0))),
+      requestId:String(track.requestId || '').slice(0,80),
       title:String(track.title).slice(0,160), artist:String(track.artist).slice(0,160),
-      musicUrl:String(track.musicUrl || '').slice(0,900)});
+      musicUrl:spotifyId ? `spotify:track:${spotifyId}` : String(track.musicUrl || '').slice(0,900)});
     window.TrackroomPauseLocalPreview?.();
     dispatchNative(`trackroom-native://play?${params.toString()}`);
     return true;
@@ -288,6 +298,8 @@
       track = window.TrackroomRoomStreamActiveSong?.();
     }
     if (!track) track = {title:panel.dataset.trackTitle, artist:panel.dataset.trackArtist};
+    const requestId = newRequestId();
+    track = {...track,requestId};
     window.dispatchEvent(new CustomEvent('trackroom:external-stream', {detail:{provider,track}}));
     play(track, provider);
   });
@@ -334,5 +346,5 @@
       window.dispatchEvent(new CustomEvent('trackroom:media-tick'));
     }
   }, 1000);
-  window.TrackroomStreaming = {enabled,controls,bind,play,preferred,send,formatTime,state:liveState};
+  window.TrackroomStreaming = {enabled,controls,bind,play,preferred,send,formatTime,state:liveState,newRequestId};
 })();
